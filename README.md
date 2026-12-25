@@ -164,14 +164,6 @@ runtime operations. Use `check`, `build`, and `run` for ordinary programs.
 
 </details>
 
-## Manual builds and releases
-
-In GitHub Actions, run **Native compiler tests** to build and test all three
-targets without publishing. For a public build, run **Tersy compiler prerelease**
-with a version like 0.2.0-rc.1 or **Tersy compiler release** with a version
-like 0.2.0 on main. Both workflows rerun the native tests, verify SHA256SUMS,
-and create the matching GitHub tag and release. Pushes do not trigger builds.
-
 ## License
 
 [Apache License 2.0](LICENSE)
