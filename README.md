@@ -12,9 +12,24 @@
 <p align="center">
   <a href="https://tersy.org/docs/"><strong>Documentation</strong></a> &nbsp;·&nbsp;
   <a href="https://tersy.org/docs/examples.html">Examples</a> &nbsp;·&nbsp;
+  <a href="https://tersy.org/docs/vscode.html">VS Code</a> &nbsp;·&nbsp;
   <a href="https://tersy.org/docs/library.html">Standard library</a> &nbsp;·&nbsp;
   <a href="https://github.com/tersy-org/tersy/releases">Releases</a>
 </p>
+
+> [!WARNING]
+> **Tersy is experimental and isn’t ready for production.** There’s still substantial work ahead. Core design decisions, syntax, and standard library features may change between releases, and those changes can break existing programs.
+
+## Why Tersy?
+
+Tersy aims to pair simple, readable code with native performance. It’s designed
+for developers who want to ship software without taking on the complexity
+of C, C++, or Rust.
+
+Local type inference keeps everyday code short. Explicit function signatures
+make it easy to see what goes in and what comes back. Single ownership helps
+the compiler catch mistakes like using a value after moving it. The goal is
+to help you ship faster and more safely while keeping runtime overhead low.
 
 ## A first look
 
