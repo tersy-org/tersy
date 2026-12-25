@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Counter
+    value:int
+end
+
+fn main()
+    fixed counters = [Counter(7)]
+    fixed snapshot = counters.copy()
+    snapshot[0].value = 11
+    print(counters.copy()[0].value)
+    print(snapshot[0].copy().value)
+    print("héllo".len())
+    print("日本語 🌍")
+    print(-9223372036854775808)
+    print(-17%5)
+    print(try parse_int(" 42 "))
+end

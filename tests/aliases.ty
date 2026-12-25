@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+use math as m
+use strings as s
+use files as f
+
+fn main()
+    fixed m = 7
+    print(m.square(3))
+    print(m)
+    m.square(4)
+    s.parse_int("bad") else 42
+    def? s = 5
+    if s.len("abc") != 3
+        fail "wrong alias"
+    end
+    if s is int
+        if s != 5
+            fail "wrong local"
+        end
+    else
+        fail "wrong tag"
+    end
+    fixed paths = args()
+    f.write_file(paths[0],"ok"+to_str(m)) else err
+        fail err
+    end
+    print(try f.read_file(paths[0]))
+end

@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Node
+    value: int
+    link: Node?
+end
+
+type Pair[A,B]
+    first: A
+    second: B
+end
+
+fn identity[T](v:T) -> T
+    return v
+end
+
+fn head[T](items:List[T]) -> T
+    return items[0]
+end
+
+fn main()
+    fixed node = Node(7)
+    fixed backlink = node
+    fixed live = List[Node]()
+    fixed weak = Map[str,Node]()
+    if true
+        fixed child = Node(42)
+        live.add(child)
+        weak["child"] = child
+        node.link = child
+        child.link = backlink
+    end
+    fixed pair = Pair[int,str](head[Node](live).value,identity[str]("hello"))
+    print("{pair.first} {pair.second}")
+    for child in live
+        live.remove(child)
+        print(child == empty)
+        print(weak.len())
+    end
+    print(node.link == empty)
+    print(weak.len())
+    fixed opts = List[int?]()
+    opts.add(empty)
+    opts.add(0)
+    for n in opts
+        if n == empty
+            print("empty")
+        else
+            print(n)
+        end
+    end
+    def? any = node.copy()
+    if any is Node
+        print(any.value)
+    end
+    any = 3
+    if any is int
+        print(any*any)
+    end
+end

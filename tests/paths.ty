@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Node
+    n: int
+    link: Node?
+end
+
+fn guarded(n:Node?) -> bool
+    return n != empty and n.n == 1
+end
+
+fn main()
+    fixed original = Node(1)
+    def cursor = original
+    def i = 0
+    while i < 4
+        fixed n = Node(i)
+        cursor = n
+        i = i+1
+        if i == 1
+            continue
+        else if i == 2
+            break
+        end
+    end
+    print(cursor == empty)
+    print(guarded(empty))
+    print(guarded(original))
+    fixed a = Node(2)
+    fixed look = a
+    print(false and take(a) != empty)
+    print(look != empty)
+    fixed b = Node(3)
+    fixed check = b
+    print(false or take(b) != empty)
+    print(check == empty)
+    def x = Node(4)
+    if len(args()) == 10
+        print("unexpected")
+    else if not false
+        fixed moved = take(x)
+        print(moved.n)
+    end
+    x = Node(5)
+    print(x.n)
+end

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Task
+    title:str
+end
+
+fn main()
+    fixed pending = [Task("Pack"),Task("Ship")]
+    fixed done = List[Task]()
+    fixed first = pending[0]
+    done.add(take(pending[0]))
+    print(done[0].title)
+    print(pending.len())
+    done.remove(first)
+    print(first == empty)
+end

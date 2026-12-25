@@ -1,0 +1,429 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn arm() -> bool
+    unsafe
+        return load(50) == 2
+    end
+end
+
+fn armImm(r:int,n:int)
+    def v = n
+    def i = 0
+    while i < 4
+        fixed half = (v%65536+65536)%65536
+        if i == 0
+            small(3531603968+half*32+r)
+        else
+            if half != 0
+                small(4068474880+i*2097152+half*32+r)
+            end
+        end
+        v = (v-half)/65536
+        i = i+1
+    end
+end
+
+fn armMove(dst:int,src:int)
+    if dst != src
+        small(2852127712+src*65536+dst)
+    end
+end
+
+fn armOffset(dst:int,src:int,offset:int)
+    def op = 2432696320
+    if offset < 0
+        op = 3506438144
+    end
+    fixed n = abs(offset)
+    if n < 4096
+        small(op+n*1024+src*32+dst)
+    else
+        armImm(15,n)
+        small(op-98566144+15*65536+24576+src*32+dst)
+    end
+end
+
+fn armMem(store:bool,r:int,src:int,offset:int)
+    def op = 4164943872
+    if store
+        op = 4160749568
+    end
+    if abs(offset) >= 256
+        armOffset(14,src,offset)
+        small(op+14*32+r)
+    else
+        small(op+(offset+512)%512*4096+src*32+r)
+    end
+end
+
+fn armPush()
+    small(2847898621)
+    small(2432697341)
+end
+
+fn armReturn()
+    small(2432697279)
+    small(2831252477)
+    small(3596551104)
+end
+
+fn armBranch(at:int,dst:int,invokeFn:bool)
+    def op = 335544320
+    if invokeFn
+        op = 2483027968
+    end
+    patch(at,op+((dst-at)/4+67108864)%67108864,4)
+end
+
+fn armAddress(at:int,dst:int,r:int)
+    fixed pages = (dst/4096-at/4096+2097152)%2097152
+    patch(at,2415919104+pages%4*536870912+pages/4*32+r,4)
+    patch(at+4,2432696320+dst%4096*1024+r*33,4)
+end
+
+fn armRef(label:int,r:int)
+    relative(label+(r+2)*1000000)
+    small(0)
+end
+
+fn armImport(i:int)
+    armRef(60+i,16)
+    armMem(false,16,16,0)
+    small(3594453504)
+end
+
+fn armCmp(r:int)
+    small(4043309087+r*32)
+end
+
+fn armWhen(inverse:int,label:int)
+    small(1409286208+inverse)
+    relative(label)
+end
+
+fn armCall(f:int,lock:int)
+    if lock != 0
+        armOffset(9,19,lock*8)
+        armImm(12,1)
+        small(2287992106)
+        small(905969642)
+        small(2282454316)
+        small(905969579)
+    end
+    relative(f+1000000)
+    if lock != 0
+        armOffset(9,19,lock*8)
+        small(2292186431)
+    end
+end
+
+fn armPop(r:int)
+    armMem(false,r,31,0)
+    armOffset(31,31,16)
+end
+
+fn armSave(r:int)
+    armOffset(31,31,-16)
+    armMem(true,r,31,0)
+end
+
+fn armArguments(f:int,n:int)
+    fixed space = align((n-8)*8,16)
+    armOffset(31,31,-space)
+    def i = 0
+    while i < n
+        fixed offset = space+(n-1-i)*16
+        if i < 8
+            armMem(false,i,31,offset)
+        else
+            armMem(false,9,31,offset)
+            armMem(true,9,31,(i-8)*8)
+        end
+        i = i+1
+    end
+    call(f)
+    armOffset(31,31,space+n*16)
+end
+
+fn armBinary(op:str,t:int) -> int
+    armMove(1,0)
+    armPop(0)
+    if op != "=="
+        if op != "!="
+            requireType(t,1)
+        end
+    end
+    if op == "+"
+        small(2868969472)
+        armWhen(7,26)
+        return 1
+    end
+    if op == "-"
+        small(3942711296)
+        armWhen(7,26)
+        return 1
+    end
+    if op == "*"
+        small(2604760066)
+        small(2600565760)
+        small(3951098975)
+        armWhen(0,26)
+        return 1
+    end
+    if priority(op) == 3
+        armCmp(1)
+        armWhen(1,26)
+        small(2969568319)
+        small(1409286273)
+        small(3942646783)
+        armWhen(7,26)
+        small(2596342786)
+        if op == "%"
+            small(2600566848)
+        else
+            armMove(0,2)
+        end
+        return 1
+    end
+    def inverse = 1
+    if op == "!="
+        inverse = 0
+    end
+    if op == "<"
+        inverse = 10
+    end
+    if op == "<="
+        inverse = 12
+    end
+    if op == ">"
+        inverse = 13
+    end
+    if op == ">="
+        inverse = 11
+    end
+    small(3942711327)
+    small(2594113504+inverse*4096)
+    return 2
+end
+
+fn armEntry()
+    unsafe
+        save(20,16384)
+        armPush()
+        armMove(20,0)
+        armMove(21,1)
+        armImm(0,1)
+        armImm(1,initialBytes())
+        armImport(5)
+        armCmp(0)
+        armWhen(1,53)
+        armMove(19,0)
+        armOffset(22,19,scratchOffset())
+        armOffset(24,31,-6291456)
+        armRef(72,9)
+        armMem(true,19,9,0)
+        armMem(true,20,9,8)
+        armMem(true,21,9,16)
+        call(29)
+        armMove(24,1)
+        if load(40) != 0
+            armMove(0,24)
+            call(41)
+        end
+        armMove(0,24)
+        armCmp(0)
+        armWhen(0,27)
+        armImm(0,0)
+        armImport(4)
+        stackError()
+        save(45,pc())
+        literal("cannot start or join parallel worker")
+        relative(27)
+        save(26,pc())
+        literal("integer overflow or division by zero")
+        save(27,pc())
+        armMem(false,2,0,0)
+        armOffset(1,0,8)
+        armImm(0,2)
+        armImport(0)
+        save(53,pc())
+        armImm(0,1)
+        armImport(4)
+        small(3558866944)
+    end
+end
+
+fn armLeaf(s:str,result:int,args:int,op:int)
+    unsafe
+        save(declare(s,result,args),pc())
+        if op != 0
+            small(op)
+        end
+        armImm(1,0)
+        small(3596551104)
+    end
+end
+
+fn armFile(s:str,args:int,i:int)
+    unsafe
+        save(declare(s,1,args),pc())
+        armPush()
+        if i == 2
+            armCmp(1)
+            small(1409286208)
+            armImm(1,1537)
+            armImm(9,420)
+            armSave(9)
+        end
+        armImport(i)
+        if i >= 2
+            small(2470476800)
+        end
+        success()
+    end
+end
+
+fn armPrimitives()
+    unsafe
+        save(declare("region",1,1),pc())
+        armPush()
+        armMove(1,0)
+        armImm(0,1)
+        armImport(5)
+        success()
+        armLeaf("putWord",0,11,4160749569)
+        armLeaf("memory",1,0,2853372896)
+        armLeaf("workspace",1,0,2853569504)
+        armLeaf("argc",1,0,2853438432)
+        armLeaf("argv",1,1,4167072416)
+        armLeaf("address",1,3,0)
+        armLeaf("stringAt",3,1,0)
+        armLeaf("word",1,1,4181721088)
+        armLeaf("byteAt",1,1,960495616)
+        armLeaf("poke",0,11,956301313)
+        armLeaf("load",1,1,4167072352)
+        armLeaf("save",0,11,4162878049)
+        armFile("fileOpen",11,2)
+        if load(40) == 0
+            save(declare("fileCreate",1,1),pc())
+            armPush()
+            armImm(1,2561)
+            armImm(9,448)
+            armSave(9)
+            armImport(2)
+            small(2470476800)
+            success()
+        end
+        armFile("fileClose",1,3)
+        armFile("fileWrite",111,0)
+        armFile("fileRead",111,1)
+        save(declare("transfer",0,111),pc())
+        armPush()
+        armImport(8)
+        success()
+        save(declare("abort",0,3),load(27))
+        save(declare("literals",1,0),pc())
+        armRef(23,0)
+        armImm(1,0)
+        small(3596551104)
+        save(declare("boundary",1,0),pc())
+        armRef(24,0)
+        armImm(1,0)
+        small(3596551104)
+    end
+end
+
+fn armImports()
+    unsafe
+        fixed data = align(pc(),16384)
+        def i = 0
+        while i < 12
+            save(60+i,data+i*8)
+            i = i+1
+        end
+        save(72,data+512)
+    end
+end
+
+fn armRecord(rec:int,index:int)
+    armOffset(3,29,frameOffset(rec))
+    if index != 0
+        readSlot(index)
+        armImm(9,40)
+        small(2601090048)
+        small(3405774947)
+    end
+end
+
+fn armTask(rec:int,index:int,first:int) -> int
+    unsafe
+        fixed n = (first-9000000)/3*8
+        armImm(0,16777216)
+        armImport(6)
+        armCmp(0)
+        armWhen(1,45)
+        armMove(10,0)
+        armRecord(rec,index)
+        armMem(true,10,3,-8)
+        armMove(0,10)
+        armOffset(1,29,-n)
+        armImm(2,n)
+        armImport(8)
+        armRecord(rec,index)
+        armMove(0,3)
+        armImm(1,0)
+        fixed callback = pc()
+        small(0)
+        small(0)
+        armImport(9)
+        armCmp(0)
+        armWhen(0,45)
+        fixed skip = jump("e9")
+        armAddress(callback,pc(),2)
+        armPush()
+        armOffset(31,31,-48)
+        def i = 0
+        while i < 6
+            armMem(true,19+i,31,i*8)
+            i = i+1
+        end
+        armMove(23,0)
+        armOffset(24,31,-393216)
+        armRef(72,9)
+        armMem(false,19,9,0)
+        armMem(false,20,9,8)
+        armMem(false,21,9,16)
+        armMem(false,22,23,-8)
+        armOffset(22,22,8388608)
+        fixed worker = pc()
+        small(0)
+        armMem(true,0,23,-16)
+        armMem(true,1,23,-24)
+        armMem(true,3,23,-32)
+        i = 0
+        while i < 6
+            armMem(false,19+i,31,i*8)
+            i = i+1
+        end
+        armImm(0,0)
+        armReturn()
+        armBranch(worker,pc(),true)
+        save(44,startFrame())
+        armOffset(0,29,-n)
+        armMem(false,1,23,-8)
+        armImm(2,n)
+        armImport(8)
+        save(43,first)
+        return skip
+    end
+end
+
+fn armJoin(rec:int)
+    readSlot(rec)
+    armImm(1,0)
+    armImport(10)
+    armCmp(0)
+    armWhen(0,45)
+    readSlot(rec+3)
+    armImport(7)
+end

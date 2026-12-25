@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Item
+    name:str
+end
+
+type Monster
+    hp:int
+end
+
+type Room
+    name:str
+    loot:Item?
+    guard:Monster?
+end
+
+fn main()
+    fixed sword = Item("sword")
+    fixed key = Item("brass key")
+    fixed armory = Room("Armory",sword)
+    fixed crypt = Room("Crypt",key,Monster(2))
+    fixed rooms = [armory,crypt,Room("Gate")]
+    fixed backpack = List[Item]()
+    def moves = args()
+    if moves.len() == 0
+        moves = ["get","east","hit","hit","get","east","open"]
+    end
+
+    def place = 0
+    def hp = 3
+    for move in moves
+        fixed room = rooms[place]
+        fixed foe = room.guard
+        print("{room.name} ({hp} HP) > {move}")
+        if move == "west" and place > 0
+            place = place-1
+            continue
+        else if foe != empty
+            if move == "hit" and backpack.has(sword)
+                foe.hp = foe.hp-1
+                if foe.hp == 0
+                    room.guard = empty
+                    print("The skeleton falls apart.")
+                end
+            end
+        else if move == "get" and room.loot != empty
+            print("Packed the {room.loot.name}.")
+            backpack.add(take(room.loot))
+        else if move == "east" and place < 2
+            place = place+1
+        else if move == "open" and place == 2
+            if backpack.has(key)
+                print("The key turns. Daylight! You escaped.")
+                return
+            end
+            print("The gate needs a key.")
+        else
+            print("Nothing happens.")
+        end
+        if foe != empty
+            hp = hp-1
+            print("The skeleton claws you!")
+            if hp == 0
+                print("You died.")
+                return
+            end
+        end
+    end
+    print("Still trapped in the {rooms[place].name}.")
+end

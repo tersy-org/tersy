@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fixed short = true or (1 / 0 == 0)
+fixed limit = base + 3
+fixed base = 5
+fixed label = "flow" + " ok"
+fixed enabled = not false
+
+fn noisy() -> bool
+    print("unexpected")
+    return true
+end
+
+fn main()
+    def i = 0
+    def total = 0
+    while i < limit
+        i = i+1
+        fixed cleanup = ["pass" + to_str(i)]
+        if i == 2
+            continue
+        else if i == 6
+            break
+        else if i == 4
+            total = total+10
+        else
+            total = total+i
+        end
+    end
+    print(total)
+    for x in ["a"+"1","b"+"2","c"+"3"]
+        if x == "a1"
+            continue
+        end
+        print(x)
+        break
+    end
+    if enabled and short and not false or noisy()
+        print(label)
+    end
+    print(false and noisy())
+    print(true or 1/0 == 0)
+    print(false or true and false)
+    print(false or to_str(42) == "42")
+    print(true or to_str(12) == "13")
+    def j = 0
+    while j < 3
+        j = j+1
+        for n in [1,2]
+            if n == 1
+                continue
+            end
+            break
+        end
+    end
+    print(j)
+end

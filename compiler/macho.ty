@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Mach-O 64. File offsets coincide with VM offsets after __PAGEZERO.
+fn segment(p:int,s:str,vm:int,n:int,off:int,prot:int)
+    patch(p,25,4)
+    patch(p+4,72,4)
+    bytesAt(p+8,s)
+    patch(p+24,vm,8)
+    patch(p+32,n,8)
+    patch(p+40,off,8)
+    if prot != 0
+        patch(p+48,n,8)
+    end
+    patch(p+56,prot,4)
+    patch(p+60,prot,4)
+end
+
+fn machSection(p:int,seg:str,s:str,off:int,n:int,flags:int)
+    patch(p+4,152,4)
+    patch(p+64,1,4)
+    bytesAt(p+72,s)
+    bytesAt(p+88,seg)
+    patch(p+104,4294967296+off,8)
+    patch(p+112,n,8)
+    patch(p+120,off,4)
+    patch(p+124,2,4)
+    patch(p+136,flags,4)
+end
+
+fn machCommand(p:int,id:int,n:int)
+    patch(p,id,4)
+    patch(p+4,n,4)
+end
+
+fn machName(i:int,s:str)
+    unsafe
+        save(80+i,address(s))
+    end
+end
+
+fn machImage()
+    unsafe
+        fixed data = load(60)
+        fixed linkPos = data+16384
+        if linkPos > 63000000
+            abort("Mach-O too large")
+        end
+        machName(0,"_write")
+        machName(1,"_read")
+        machName(2,"_open")
+        machName(3,"_close")
+        machName(4,"_exit")
+        machName(5,"_calloc")
+        machName(6,"_malloc")
+        machName(7,"_free")
+        machName(8,"_memmove")
+        machName(9,"_pthread_create")
+        machName(10,"_pthread_join")
+        machName(11,"_snprintf")
+        fixed codeEnd = pc()
+        save(20,linkPos)
+        small(7491857)
+        def i = 0
+        while i < 12
+            fixed s = stringAt(load(80+i))
+            emit(64)
+            bytesAt(pc(),s)
+            save(20,pc()+length(s)+1)
+            emit(144)
+            i = i+1
+        end
+        fixed sym = align(pc()+1,8)
+        fixed ind = sym+192
+        fixed strings = ind+48
+        def pos = strings+2
+        i = 0
+        while i < 12
+            fixed s = stringAt(load(80+i))
+            patch(sym+i*16,pos-strings,4)
+            patch(sym+i*16+4,16777217,4)
+            patch(ind+i*4,i,4)
+            bytesAt(pos,s)
+            pos = pos+length(s)+1
+            i = i+1
+        end
+        fixed sig = align(pos,16)
+        fixed sigSize = 120+align(sig,4096)/4096*32
+        fixed size = sig+sigSize
+        patch(0,4277009103,4)
+        patch(4,16777228,4)
+        patch(12,2,4)
+        patch(16,12,4)
+        patch(20,752,4)
+        patch(24,2097285,4)
+        segment(32,"__PAGEZERO",0,4294967296,0,0)
+        segment(104,"__TEXT",4294967296,data,0,5)
+        machSection(104,"__TEXT","__text",16384,codeEnd-16384,2147484672)
+        segment(256,"__DATA",4294967296+data,16384,data,3)
+        machSection(256,"__DATA","__got",data,96,6)
+        patch(380,3,4)
+        segment(408,"__LINKEDIT",4294967296+linkPos,align(size-linkPos,16384),linkPos,1)
+        patch(456,size-linkPos,8)
+        machCommand(480,2147483682,48)
+        patch(496,linkPos,4)
+        patch(500,sym-linkPos,4)
+        machCommand(528,2,24)
+        patch(536,sym,4)
+        patch(540,12,4)
+        patch(544,strings,4)
+        patch(548,sig-strings,4)
+        machCommand(552,11,80)
+        patch(580,12,4)
+        patch(608,ind,4)
+        patch(612,12,4)
+        machCommand(632,14,32)
+        patch(640,12,4)
+        bytesAt(644,"/usr/lib/dyld")
+        machCommand(664,50,24)
+        patch(672,1,4)
+        patch(676,720896,4)
+        patch(680,720896,4)
+        machCommand(688,2147483688,24)
+        patch(696,16384,8)
+        patch(704,16777216,8)
+        machCommand(712,12,56)
+        patch(720,24,4)
+        patch(724,2,4)
+        patch(728,65536,4)
+        patch(732,65536,4)
+        bytesAt(736,"/usr/lib/libSystem.B.dylib")
+        machCommand(768,29,16)
+        patch(776,sig,4)
+        patch(780,sigSize,4)
+        signImage(sig,sigSize,data)
+        save(20,size)
+    end
+end

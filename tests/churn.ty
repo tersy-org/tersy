@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Entry
+    number:int
+    label:str?
+end
+
+fn batch(values:List[int],round:int)
+    for n in values parallel
+        fixed text = to_str(round)+":"+to_str(n)
+        fixed item = Entry(n,text)
+        fixed clone = item.copy()
+        item.label = empty
+        if clone.label != text
+            fail "copy mismatch"
+        end
+        if n == 9 or n == 17
+            fail "failure-"+text
+        end
+    end
+end
+
+fn main()
+    fixed count = try parse_int(args()[0])
+    fixed values = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]
+    def i = 0
+    while i < 100
+        def caught = false
+        batch(values,i) else message
+            caught = true
+            if message != "failure-"+to_str(i)+":9"
+                fail message
+            end
+        end
+        if not caught
+            fail "worker failure lost"
+        end
+        parallel
+            def? a = "v"+to_str(i)
+            def? b = i
+        end
+        if a is str
+            if a != "v"+to_str(i)
+                fail "wrong string"
+            end
+        else
+            fail "wrong string tag"
+        end
+        if b is int
+            if b != i
+                fail "wrong number"
+            end
+        else
+            fail "wrong number tag"
+        end
+        i = i+1
+    end
+    fixed entries = List[Entry]()
+    entries.add(Entry(-1))
+    fixed retired = entries[0]
+    entries.remove(retired)
+    i = 0
+    while i < count
+        entries.add(Entry(i,to_str(i)))
+        if retired != empty or entries[0].number != i
+            fail "stale identity"
+        end
+        entries.remove(entries[0])
+        i = i+1
+    end
+    print(i)
+end

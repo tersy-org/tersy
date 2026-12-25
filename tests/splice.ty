@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Node
+    value: int
+    next: Node?
+end
+
+fn main()
+    fixed head = Node(1)
+    if true
+        fixed b = Node(2)
+        fixed c = Node(3)
+        head.next = b
+        b.next = c
+    end
+    if true
+        fixed n = head.next
+        head.next = take(n.next)
+        print(n == empty)
+    end
+    print(head.next.value)
+end

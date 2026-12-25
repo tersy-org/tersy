@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn arguments() -> int
+    unsafe
+        fixed h = make()
+        def i = 1
+        while i < argc()
+            fixed p = argv(i)
+            def n = 0
+            while byteAt(p+n) != 0
+                n = n+1
+            end
+            fixed text = address(newText(p,n))
+            add(h,text,4)
+            textDrop(text)
+            i = i+1
+        end
+        return h
+    end
+end

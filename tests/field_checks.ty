@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Item
+    n:int
+end
+
+type Room
+    loot:Item?
+end
+
+type Chest
+    loot:List[Item]
+end
+
+fn inspect(room:Room)
+    print(room.loot != empty and room.loot.n == 7)
+    if room.loot != empty
+        print(room.loot.n)
+        print(room.loot.n+1)
+    end
+end
+
+fn main()
+    fixed rooms = [Room(Item(7)),Room()]
+    fixed bag = List[Item]()
+    for room in rooms
+        inspect(room)
+        if room.loot != empty
+            fixed look = room.loot
+            bag.add(take(room.loot))
+            print(room.loot == empty)
+            print(look == bag[0])
+        end
+    end
+    fixed chest = Chest([Item(11),Item(13)])
+    fixed first = chest.loot[0]
+    bag.add(take(chest.loot[0]))
+    print(first == bag[1])
+    print(chest.loot.len())
+    print(chest.loot[0].n)
+end

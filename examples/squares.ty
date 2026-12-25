@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn square(n:int) -> int
+    return n*n
+end
+
+fn main()
+    # Add the squares of three numbers.
+    def total = 0
+    for n in [2,3,4]
+        total = total+square(n)
+    end
+    print("Total: {total}")
+end

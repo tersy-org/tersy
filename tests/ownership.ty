@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Link
+    n: int
+    next: Link?
+end
+
+type Holder
+    child: Link
+end
+
+fn consume(v:Link) -> int
+    return v.n
+end
+
+fn main()
+    fixed head = Link(1)
+    if true
+        fixed b = Link(2)
+        fixed c = Link(3)
+        head.next = b
+        b.next = c
+    end
+    fixed n = head.next
+    head.next = take(n.next)
+    print(head.next.n)
+    print(n == empty)
+    fixed x = take(head.next)
+    print(head.next == empty)
+    fixed box = Link(4)
+    box.next = x
+    box.next = take(x)
+    fixed view = box.next
+    box.next = empty
+    print(view == empty)
+
+    fixed owner = Holder(Link(7))
+    fixed other = Link(8)
+    fixed look = other
+    owner.child.next = look
+    fixed clone = copy(owner)
+    owner.child.n = 9
+    print(clone.child.n)
+    print(clone.child.next == other)
+    fixed parent = Link(10)
+    parent.next = other
+    parent.next = empty
+    print(clone.child.next == empty)
+
+    def a = Link(11)
+    if true
+        fixed b = take(a)
+        print(consume(b))
+    end
+    a = Link(12)
+    print(consume(a))
+
+    fixed tree = Link(13)
+    fixed alias = tree
+    tree.next = alias
+    fixed duplicate = tree.copy()
+    print(duplicate.next == duplicate)
+    parallel
+        fixed first = tree.n
+        fixed second = tree.n
+    end
+    print(first+second)
+end

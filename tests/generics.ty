@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Box[T]
+    value:T
+end
+fn id[T](x:T) -> T
+    return x
+end
+fn main()
+    fixed box = Box[Box[str]](Box[str]("hello"))
+    fixed items = [21,42]
+    fixed dict = Map[str,List[int]]()
+    dict["numbers"] = items
+    fixed other = id[Map[str,List[int]]](dict)
+    print(box.value.value)
+    print(id[List[int]](other["numbers"])[1])
+end

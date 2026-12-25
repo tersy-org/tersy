@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+use strings: slice
+
+fn main()
+    fixed paths = args()
+    fixed data = try read_file(paths[0])
+    fixed joined = data + data
+    print(len(data))
+    print(joined.len())
+    if data != try slice(joined,len(data),len(joined))
+        fail "wrong second half"
+    end
+    try write_file(paths[1],joined)
+end

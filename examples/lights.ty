@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn main()
+    fixed lights = [false,false,false]
+    def moves = args()
+    if moves.len() == 0
+        moves = ["1","2","3"]
+    end
+
+    for move in moves
+        fixed n = try parse_int(move)
+        if n < 1 or n > 3
+            fail "Choose switch 1, 2, or 3"
+        end
+        # The board starts at index zero.
+        fixed i = n-1
+        lights[i] = not lights[i]
+        if i > 0
+            lights[i-1] = not lights[i-1]
+        end
+        if i < 2
+            lights[i+1] = not lights[i+1]
+        end
+    end
+
+    print("{lights[0]} {lights[1]} {lights[2]}")
+    if lights[0] and lights[1] and lights[2]
+        print("Solved!")
+    else
+        print("Try again")
+    end
+end

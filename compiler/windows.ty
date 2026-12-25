@@ -1,0 +1,263 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# PE32+ uses an import page at RVA 4096 and code at RVA 8192.
+fn align(n:int,a:int) -> int
+    return (n+a-1)/a*a
+end
+
+fn bytesAt(p:int,s:str)
+    unsafe
+        if p+length(s) >= 64000000
+            abort("image too large")
+        end
+        transfer(base()+p,address(s)+8,length(s))
+    end
+end
+
+fn importName(i:int,s:str)
+    fixed p = 2304+i*48
+    bytesAt(p+2,s)
+    patch(1280+i*8,p+3072,8)
+    patch(1792+i*8,p+3072,8)
+end
+
+fn section(p:int,s:str,rva:int,n:int,off:int,flags:int)
+    bytesAt(p,s)
+    patch(p+8,n,4)
+    patch(p+12,rva,4)
+    if off != 0
+        patch(p+16,align(n,512),4)
+    end
+    patch(p+20,off,4)
+    patch(p+36,flags,4)
+end
+
+fn pe()
+    unsafe
+        bytesAt(0,"MZ")
+        patch(60,128,4)
+        bytesAt(128,"PE")
+        patch(132,34404,2)
+        patch(134,3,2)
+        patch(148,240,2)
+        patch(150,35,2)
+        patch(152,523,2)
+        patch(160,4096,4)
+        patch(164,initialBytes(),4)
+        patch(168,8192,4)
+        patch(172,8192,4)
+        patch(176,5368709120,8)
+        patch(184,4096,4)
+        patch(188,512,4)
+        patch(192,6,2)
+        patch(200,6,2)
+        patch(212,1024,4)
+        patch(220,3,2)
+        patch(222,33024,2)
+        patch(224,16777216,8)
+        patch(232,65536,8)
+        patch(240,1048576,8)
+        patch(248,4096,8)
+        patch(260,16,4)
+        patch(272,4096,4)
+        patch(276,60,4)
+        patch(360,4352,4)
+        patch(364,112,4)
+        section(392,".idata",4096,4096,1024,3221225536)
+        patch(1024,4864,4)
+        patch(1036,5120,4)
+        patch(1040,4352,4)
+        patch(1044,4904,4)
+        patch(1056,5152,4)
+        patch(1060,4392,4)
+        bytesAt(2048,"KERNEL32.dll")
+        bytesAt(2080,"msvcrt.dll")
+        importName(0,"ExitProcess")
+        importName(1,"CreateThread")
+        importName(2,"WaitForSingleObject")
+        importName(3,"CloseHandle")
+        importName(5,"__getmainargs")
+        importName(6,"_setmode")
+        importName(7,"_open")
+        importName(8,"_read")
+        importName(9,"_write")
+        importName(10,"_close")
+        importName(11,"malloc")
+        importName(12,"free")
+        save(20,5120)
+    end
+end
+
+fn finishPE()
+    unsafe
+        fixed n = pc()-5120
+        fixed heap = align(n,4096)+8192
+        save(51,heap-3072)
+        patch(156,align(n,512),4)
+        patch(208,heap+initialBytes(),4)
+        section(432,".text",8192,n,5120,1610612768)
+        section(472,".bss",heap,initialBytes(),0,3221225600)
+        save(20,align(pc(),512))
+    end
+end
+
+# Adapters enter the Windows ABI only at foreign calls.
+fn imported(i:int)
+    hex("ff15")
+    small(1280+8*i-pc()-4)
+end
+
+fn winAPI(i:int)
+    hex("4883ec20")
+    imported(i)
+    hex("4883c420")
+end
+
+fn winGlobals()
+    hex("4c8d3d")
+    small(4608-pc()-4)
+    hex("4c8d35")
+    relative(51)
+end
+
+fn winEntry()
+    unsafe
+        hex("4883e4f04883ec40")
+        winGlobals()
+        hex("4c89f9498d57084d8d47104531c9498d47184889442420")
+        imported(5)
+        hex("85c0")
+        fixed bad = jump("0f85")
+        def i = 1
+        while i <= 2
+            emit(185)
+            small(i)
+            hex("ba00800000")
+            imported(6)
+            i = i+1
+        end
+        hex("4d8dae")
+        small(scratchOffset())
+        hex("488d9c240000a0ff")
+        call(29)
+        hex("5252")
+        if load(40) != 0
+            hex("4889d7")
+            call(41)
+        end
+        hex("5f5f4885ff0f85")
+        relative(27)
+        hex("31c9")
+        imported(0)
+        save(27,pc())
+        hex("4883e4f0448b07488d5708b902000000")
+        winAPI(9)
+        resolve(bad)
+        hex("b901000000")
+        winAPI(0)
+        stackError()
+        save(45,pc())
+        literal("cannot start or join parallel worker")
+        hex("4889c7e9")
+        relative(27)
+        save(26,pc())
+        literal("integer overflow or division by zero")
+        hex("4889c7e9")
+        relative(27)
+    end
+end
+
+fn winFile(s:str,args:int,i:int)
+    unsafe
+        save(declare(s,1,args),pc())
+        hex("4883ec284989d04889f94889f2")
+        if i == 7
+            hex("69d20103000081ca0080000041b880010000")
+        end
+        imported(i)
+        hex("48984883c42831d2c3")
+    end
+end
+
+fn winPrimitives()
+    unsafe
+        save(declare("region",1,1),pc())
+        hex("4883ec284889f9")
+        imported(11)
+        hex("4883c42831d2c3")
+        leaf("memory",1,0,"4c89f0")
+        leaf("argc",1,0,"418b07")
+        leaf("argv",1,1,"498b4708488b04f8")
+        leaf("load",1,1,"498b04fe")
+        leaf("save",0,11,"498934fe")
+        winFile("fileOpen",11,7)
+        if load(40) == 0
+            save(declare("fileCreate",1,1),pc())
+            hex("4883ec284889f9ba0185000041b880010000")
+            imported(7)
+            hex("48984883c42831d2c3")
+        end
+        winFile("fileRead",111,8)
+        winFile("fileWrite",111,9)
+        winFile("fileClose",1,10)
+    end
+end
+
+fn winTask(rec:int,index:int,first:int) -> int
+    unsafe
+        hex("b900000001")
+        winAPI(11)
+        hex("4885c00f84")
+        relative(45)
+        hex("4889c7")
+        taskAddress(rec,index)
+        hex("48893a4989d1")
+        fixed count = (first-9000000)/3
+        hex("488db5")
+        small(-count*8)
+        emit(185)
+        small(count)
+        hex("f348a531c9ba000080004c8d05")
+        fixed callback = pc()
+        small(0)
+        hex("4883ec3031c048894424204889442428")
+        imported(1)
+        hex("4883c4304885c00f84")
+        relative(45)
+        hex("4889c7")
+        taskAddress(rec,index)
+        hex("48897af8")
+        fixed skip = jump("e9")
+        resolve(callback)
+        hex("5657415441554156415753488d9c240000a0ff4989cc4c8b29")
+        winGlobals()
+        hex("e8")
+        fixed worker = pc()
+        small(0)
+        hex("49894424f049895424e849894c24e031c05b415f415e415d415c5f5ec3")
+        resolve(worker)
+        save(44,startFrame())
+        hex("4c89ee4981c500008000488dbd")
+        small(-count*8)
+        emit(185)
+        small(count)
+        hex("f348a5")
+        save(43,first)
+        return skip
+    end
+end
+
+fn winJoin(rec:int)
+    hex("488b8d")
+    slot(rec+3)
+    hex("baffffffff")
+    winAPI(2)
+    hex("85c00f85")
+    relative(45)
+    hex("488b8d")
+    slot(rec+3)
+    winAPI(3)
+    hex("488b8d")
+    slot(rec)
+    winAPI(12)
+end

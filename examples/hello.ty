@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Data
+    value: int
+end
+
+fn main()
+    fixed original = Data(10)
+    fixed aliases = List[Data]()
+
+    def i = 0
+
+    while i < 100000
+        aliases.add(original)
+        i = i + 1
+    end
+
+    aliases[50000].value = 999
+
+    print(original.value)
+    print(aliases[0].value)
+    print(aliases[99999].value)
+end

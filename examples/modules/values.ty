@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+pub type Value[T]
+    item: T
+end
+
+pub fn identity[T](value: T) -> T
+    return value
+end
+
+pub fn number(path: str) -> int
+    fixed text = try read_file(path)
+    return try parse_int(text)
+end

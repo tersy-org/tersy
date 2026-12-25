@@ -1,0 +1,605 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# A movable image uses offsets for all patches. Slot 20 is the file
+# position. Slots 93 and 94 hold the current buffer and its capacity.
+fn startImage()
+    unsafe
+        if windows()
+            growImage(64000000)
+            return
+        end
+        if arm()
+            growImage(64000000)
+            return
+        end
+        growImage(4096)
+    end
+end
+
+fn growImage(required:int)
+    unsafe
+        if required < 0 or required > 9223372036850581503
+            abort("executable address overflow")
+        end
+        fixed old = load(93)
+        fixed cap = load(94)
+        if required > cap
+            if hostTarget() == 0 and linuxTarget()
+                # Linux anonymous pages start zeroed. mremap preserves
+                # existing bytes and can relocate without copying the image.
+                def bytes = max(cap,4096)
+                while bytes < required
+                    if bytes > 4611686018427387903
+                        abort("executable size overflow")
+                    end
+                    bytes = bytes*2
+                end
+                def next = 0
+                if cap == 0
+                    next = pages(bytes)
+                else
+                    next = resizeMapping(old+8,cap,bytes)
+                    if next <= 0
+                        # Doubling can exceed the remaining address space.
+                        bytes = (required+4095)/4096*4096
+                        next = resizeMapping(old+8,cap,bytes)
+                        if next <= 0
+                            abort("out of memory growing executable")
+                        end
+                    end
+                end
+                save(93,next-8)
+                save(94,bytes)
+                return
+            end
+            fixed buf = allocateText(required)
+            fixed size = textCapacity(buf)
+            if old != 0
+                transfer(buf+8,old+8,cap)
+                textDrop(old)
+            end
+            # Holes in image headers and alignment padding must be zero,
+            # even if the buffer came from the allocator's free list.
+            def i = cap
+            while i+8 <= size
+                putWord(buf+8+i,0)
+                i = i+8
+            end
+            while i < size
+                poke(buf+8+i,0)
+                i = i+1
+            end
+            save(93,buf)
+            save(94,size)
+        end
+    end
+end
+fn pc() -> int
+    unsafe
+        return load(20)
+    end
+end
+
+fn base() -> int
+    unsafe
+        return load(93)+8
+    end
+end
+
+fn emit(b:int)
+    unsafe
+        if pc() >= load(94)
+            growImage(pc()+1)
+        end
+        poke(base()+pc(),b)
+        save(20,pc()+1)
+    end
+end
+
+fn nibble(c:int) -> int
+    if number(c)
+        return c-48
+    end
+    if c >= 97
+        if c <= 102
+            return c-87
+        end
+    end
+    abort("bad opcode")
+    return 0
+end
+
+fn hex(s:str)
+    unsafe
+        fixed n = length(s)
+        fixed start = pc()
+        fixed stop = start+n/2
+        if n%2 != 0
+            abort("incomplete opcode")
+        end
+        if stop > load(94)
+            growImage(stop)
+        end
+        fixed dest = base()+start
+        fixed src = address(s)+8
+        def i = 0
+        while i < n
+            poke(dest+i/2,nibble(byteAt(src+i))*16+nibble(byteAt(src+i+1)))
+            i = i+2
+        end
+        save(20,stop)
+    end
+end
+
+fn patch(p:int,value:int,width:int)
+    unsafe
+        if p+width > load(94)
+            growImage(p+width)
+        end
+        # All supported hosts use little-endian, unaligned word stores.
+        if width == 8
+            putWord(base()+p,value)
+            return
+        end
+        def v = value
+        def i = 0
+        while i < width
+            fixed b = (v%256+256)%256
+            poke(base()+p+i,b)
+            v = (v-b)/256
+            i = i+1
+        end
+    end
+end
+
+fn wide(v:int)
+    unsafe
+        patch(pc(),v,8)
+        save(20,pc()+8)
+    end
+end
+
+fn small(v:int)
+    unsafe
+        patch(pc(),v,4)
+        save(20,pc()+4)
+    end
+end
+
+# Relocations store the displacement offset and the target's arena slot.
+fn relative(label:int)
+    relocation(label,false)
+end
+
+fn relocation(label:int,absolute:bool)
+    unsafe
+        fixed p = RELOCATION_BASE+load(21)*2
+        if p >= RELOCATION_END
+            abort("too many relocations")
+        end
+        save(p+1,label)
+        save(21,load(21)+1)
+        if absolute
+            save(p,-pc())
+            wide(0)
+        else
+            save(p,pc())
+            small(0)
+        end
+    end
+end
+
+fn jump(op:str) -> int
+    if linuxTarget()
+        if op != "e9"
+            skipLongJump(nibble(atByte(op,3)))
+        end
+        hex("49bb")
+        fixed at = pc()
+        wide(0)
+        hex("41ffe3")
+        return at
+    end
+    if arm()
+        if op == "0f84"
+            small(1409286209)
+        end
+        if op == "0f85"
+            small(1409286208)
+        end
+        if op == "0f8c"
+            small(1409286218)
+        end
+        if op == "0f8e"
+            small(1409286220)
+        end
+    else
+        hex(op)
+    end
+    fixed p = pc()
+    small(0)
+    return p
+end
+
+fn resolve(p:int)
+    # A branch joining here can bypass the last comparison.
+    unsafe
+        save(52,0)
+    end
+    if arm()
+        armBranch(p,pc(),false)
+    else
+        if linuxTarget()
+            patch(p,4194304+pc(),8)
+        else
+            patch(p,pc()-p-4,4)
+        end
+    end
+end
+
+fn call(label:int)
+    requireRuntime(label)
+    fixed lock = lockFor(label)
+    if arm()
+        armCall(label,lock)
+        return
+    end
+    if lock != 0
+        lockAddress(lock)
+        fixed retry = pc()
+        hex("41ba010000004587134585d20f85")
+        small(retry-pc()-4)
+    end
+    directCall(label)
+    if lock != 0
+        lockAddress(lock)
+        hex("41c70300000000")
+    end
+end
+
+fn literal(s:str)
+    unsafe
+        # Literal deduplication uses the compiler's canonical token addresses.
+        fixed k = LITERAL_BUCKETS+address(s)%131071
+        def prior = load(k)
+        while prior != 0
+            if load(prior) == address(s)
+                literalRef(prior+1)
+                return
+            end
+            prior = load(prior+2)
+        end
+        fixed p = LITERAL_BASE+load(22)*3
+        if p >= LITERAL_END
+            abort("literal index overflow")
+        end
+        save(p+2,load(k))
+        save(k,p)
+        save(p,address(s))
+        save(22,load(22)+1)
+        literalRef(p+1)
+    end
+end
+
+fn link()
+    unsafe
+        save(23,pc())
+        def p = LITERAL_BASE
+        while p < LITERAL_BASE+load(22)*3
+            save(p+1,pc())
+            fixed n = word(load(p))
+            fixed required = textSize(pc()+8,n)
+            if load(50) != 0
+                if required >= 64000000
+                    abort("literal table too large for this target")
+                end
+            end
+            growImage(required)
+            transfer(base()+pc(),load(p),8+n)
+            save(20,required)
+            p = p+3
+        end
+        save(24,pc())
+        if windows()
+            finishPE()
+        end
+        if arm()
+            armImports()
+        end
+        p = RELOCATION_BASE
+        while p < RELOCATION_BASE+load(21)*2
+            fixed label = load(p+1)
+            def kind = 0
+            def slot = label
+            if arm() == false
+                slot = label
+            else if label >= LITERAL_BASE
+                kind = 2
+                slot = label-2000000
+            else
+                kind = label/1000000
+                slot = label%1000000
+            end
+            fixed dest = load(slot)
+            if dest == 0
+                abort("unresolved label")
+            end
+            if arm()
+                if kind >= 2
+                    armAddress(load(p),dest,kind-2)
+                else
+                    armBranch(load(p),dest,kind == 1)
+                end
+            else
+                if load(p) < 0
+                    patch(-load(p),4194304+dest,8)
+                else
+                    patch(load(p),dest-load(p)-4,4)
+                end
+            end
+            p = p+2
+        end
+    end
+end
+
+fn constant(v:int)
+    if arm()
+        armImm(0,v)
+        return
+    end
+    # Writing eax clears the upper half. C7 sign-extends a negative imm32.
+    if v >= 0 and v <= 4294967295
+        emit(184)
+        small(v)
+    else if v < 0 and v >= -2147483648
+        hex("48c7c0")
+        small(v)
+    else
+        hex("48b8")
+        wide(v)
+    end
+end
+
+fn success()
+    if arm()
+        armImm(1,0)
+        armReturn()
+        return
+    end
+    hex("31d2c9c3")
+end
+
+fn pushValue()
+    if arm()
+        armSave(0)
+        return
+    end
+    adjustTemps(16)
+    # Duplicate the value into the padding word to keep 16-byte alignment.
+    hex("5050")
+end
+
+fn argument(i:int)
+    if arm()
+        armPop(i)
+        return
+    end
+    adjustTemps(-16)
+    if i == 0
+        emit(95)
+    end
+    if i == 1
+        emit(94)
+    end
+    if i == 2
+        emit(90)
+    end
+    if i == 3
+        emit(89)
+    end
+    if i == 4
+        hex("4158")
+    end
+    if i == 5
+        hex("4159")
+    end
+    hex("4883c408")
+end
+
+fn checked()
+    if arm()
+        armWhen(7,26)
+        return
+    end
+    trapBranch(0,26)
+end
+
+fn binary(op:str,t:int) -> int
+    if arm()
+        return armBinary(op,t)
+    end
+    # Restore left into rax and keep right in rcx.
+    adjustTemps(-16)
+    hex("4889c1584883c408")
+    if op != "==" and op != "!="
+        requireType(t,1)
+    end
+    if op == "+"
+        hex("4801c8")
+        checked()
+        return 1
+    end
+    if op == "-"
+        hex("4829c8")
+        checked()
+        return 1
+    end
+    if op == "*"
+        hex("480fafc1")
+        checked()
+        return 1
+    end
+    if priority(op) == 3
+        hex("4885c9")
+        trapBranch(4,26)
+        # Only MIN_INT / -1 overflows. Check with neg, then restore.
+        hex("4883f9ff")
+        fixed ordinary = jump("0f85")
+        hex("48f7d8")
+        checked()
+        hex("48f7d8")
+        resolve(ordinary)
+        hex("489948f7f9")
+        if op == "%"
+            hex("4889d0")
+        end
+        return 1
+    end
+    hex("4839c8")
+    return comparisonResult(op)
+end
+
+fn comparisonResult(op:str) -> int
+    unsafe
+        def inverse = "0f85"
+        if op == "=="
+            hex("0f94c0")
+        else if op == "!="
+            hex("0f95c0")
+            inverse = "0f84"
+        else if op == "<"
+            hex("0f9cc0")
+            inverse = "0f8d"
+        else if op == ">"
+            hex("0f9fc0")
+            inverse = "0f8e"
+        else if op == "<="
+            hex("0f9ec0")
+            inverse = "0f8f"
+        else
+            hex("0f9dc0")
+            inverse = "0f8c"
+        end
+        hex("480fb6c0")
+        save(52,pc())
+        save(57,address(inverse))
+        return 2
+    end
+end
+
+# CMP followed immediately by a conditional branch can use the flags
+# directly. Cleanup or a control-flow join requires the materialized bool.
+fn branchFalse() -> int
+    unsafe
+        if not arm() and load(52) == pc()
+            save(52,0)
+            save(20,pc()-7)
+            return jump(stringAt(load(57)))
+        end
+        testValue()
+        return jump("0f84")
+    end
+end
+
+# For longer calls preserve the evaluation stack until the callee returns.
+# Reserve an aligned outgoing area and copy overflow arguments in ABI order.
+fn stackArguments(n:int)
+    fixed size = (n-5)/2*16
+    adjustTemps(size)
+    if linuxTarget() and size+n*16 > 2147483647
+        largeArguments(n,size)
+        return
+    end
+    hex("4881ec")
+    small(size)
+    def i = 0
+    while i < n
+        if i == 0
+            hex("488bbc24")
+        end
+        if i == 1
+            hex("488bb424")
+        end
+        if i == 2
+            hex("488b9424")
+        end
+        if i == 3
+            hex("488b8c24")
+        end
+        if i == 4
+            hex("4c8b8424")
+        end
+        if i == 5
+            hex("4c8b8c24")
+        end
+        if i >= 6
+            hex("488b8424")
+        end
+        small(size+(n-1-i)*16)
+        if i >= 6
+            hex("48898424")
+            small((i-6)*8)
+        end
+        i = i+1
+    end
+end
+
+fn linuxTarget() -> bool
+    unsafe
+        return load(50) == 0
+    end
+end
+
+# Use a short inverse condition to skip movabs r11,address and jmp r11.
+fn skipLongJump(condition:int)
+    emit(113+condition-2*(condition%2))
+    emit(13)
+end
+
+fn trapBranch(condition:int,label:int)
+    if linuxTarget() and pc() > 2147483641
+        skipLongJump(condition)
+        hex("49bb")
+        relocation(label,true)
+        hex("41ffe3")
+    else
+        emit(15)
+        emit(128+condition)
+        relative(label)
+    end
+end
+
+fn directCall(label:int)
+    unsafe
+        if linuxTarget()
+            if load(label) == 0 or pc()-load(label) > 2147483643
+                hex("49bb")
+                relocation(label,true)
+                hex("41ffd3")
+                return
+            end
+        end
+        emit(232)
+        relative(label)
+    end
+end
+
+# Large argument areas use full-width offsets and an indexed copy.
+# On entry rsp points at the last value (one value per 16 bytes).
+fn largeArguments(n:int,size:int)
+    hex("49bb")
+    wide(size)
+    hex("4c29dc49ba")
+    wide(size+(n-1)*16)
+    # r10 points to the first argument. Load the six register arguments.
+    hex("4901e2498b3a498b72f0498b52e0498b4ad04d8b42c04d8b4ab0")
+    hex("4983ea60")
+    hex("4989e34150")
+    # Keep the counter in r8 while copying, restoring it before the call.
+    hex("49b8")
+    wide(n-6)
+    fixed again = pc()
+    hex("498b024989034983ea104983c30849ffc875")
+    emit(255-pc()+again)
+    hex("4158")
+end

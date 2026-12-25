@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+use math: sqrt
+
+fixed low = -0009223372036854775808
+fixed high = 9223372036854775807
+fixed product = -4611686018427387904*2
+fixed skipped = true or high+1 == low
+
+fn main()
+    print(-09223372036854775808 == low)
+    print(product == low and skipped)
+    print(try sqrt(high))
+    print(try parse_int(to_str(low)))
+    print(try parse_int(to_str(high)))
+    print(parse_int("9223372036854775808") else 17)
+    print(parse_int("-9223372036854775809") else 18)
+end

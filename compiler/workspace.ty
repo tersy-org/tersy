@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# High bits select a table. The remaining 56 bits count words, so
+# each table spans eight times the largest x86-64 user address space.
+# These are logical addresses only. The compiler allocates no empty gaps.
+fixed TABLE_STRIDE = 72057594037927936
+fixed TYPE_BASE = TABLE_STRIDE * 1
+fixed TOKEN_BASE = TABLE_STRIDE * 2
+fixed RELOCATION_BASE = TABLE_STRIDE * 3
+fixed RELOCATION_END = TABLE_STRIDE * 4
+fixed LITERAL_BASE = TABLE_STRIDE * 5
+fixed LITERAL_END = TABLE_STRIDE * 6
+fixed PRIVATE_NAMES = TABLE_STRIDE * 7
+fixed PUBLIC_NAMES = TABLE_STRIDE * 8
+fixed WORKER_MARKS = TABLE_STRIDE * 9
+fixed LITERAL_BUCKETS = TABLE_STRIDE * 10
+fixed LOCAL_FACTS = TABLE_STRIDE * 11
+fixed SYMBOL_BUCKETS = TABLE_STRIDE * 12
+fixed FUNCTION_BASE = TABLE_STRIDE * 13
+
+# The compiler uses stable numeric indices. High indices are sparse, so
+# growing one table never moves another. Directories and leaves have
+# 4096 words each. Only allocate a branch when it is actually used.
+fn zeroPage() -> int
+    unsafe
+        fixed p = pages(32768)
+        def i = 0
+        while i < 32768
+            putWord(p+i,0)
+            i = i+8
+        end
+        return p
+    end
+end
+
+fn subPage(slotAddress:int) -> int
+    unsafe
+        def p = word(slotAddress)
+        if p == 0
+            p = zeroPage()
+            putWord(slotAddress,p)
+        end
+        return p
+    end
+end
+
+fn workCell(i:int) -> int
+    unsafe
+        if i < 0
+            abort("negative compiler workspace index")
+        end
+        fixed top = subPage(memory()+92*8)
+        fixed dir = subPage(top+i/1152921504606846976*8)
+        fixed root = subPage(dir+i/281474976710656%4096*8)
+        fixed a = subPage(root+i/68719476736%4096*8)
+        fixed b = subPage(a+i/16777216%4096*8)
+        fixed c = subPage(b+i/4096%4096*8)
+        fixed cache = memory()+1024+i/4096%128*16
+        putWord(cache,i/4096)
+        putWord(cache+8,c-i/4096*32768)
+        return c+i%4096*8
+    end
+end
+
+fn workRead(i:int) -> int
+    unsafe
+        if i < 0
+            abort("negative compiler workspace index")
+        end
+        if i < 100
+            return word(memory()+i*8)
+        end
+        return word(workCell(i))
+    end
+end
+
+fn workWrite(i:int,v:int)
+    unsafe
+        if i < 0
+            abort("negative compiler workspace index")
+        end
+        if i < 100
+            putWord(memory()+i*8,v)
+        else
+            putWord(workCell(i),v)
+        end
+    end
+end
+
+# The compiler's own indexed data uses pages. Keep the low control
+# words and the runtime's private operations on the raw primitives.
+fn compilerAccess(s:str,f:int) -> int
+    unsafe
+        if load(40) != 0
+            return f
+        end
+        if load(10) < load(79)
+            return f
+        end
+        if s != "load"
+            if s != "save"
+                return f
+            end
+        end
+        fixed tokenName = current()
+        if length(tokenName) <= 2
+            if number(atByte(tokenName,0))
+                fixed following = textAt(load(10)+2)
+                if following == ")"
+                    return f
+                end
+                if following == ","
+                    return f
+                end
+            end
+        end
+        def helper = lookup("workRead")
+        if s == "save"
+            helper = lookup("workWrite")
+        end
+        if helper == 0
+            return f
+        end
+        return helper
+    end
+end
+
+fn functionBase() -> int
+    if not linuxTarget()
+        return 100
+    end
+    return FUNCTION_BASE
+end
+
+# Linux compiler only. On a hit the page bias plus 8*i is the address.
+# The cache has no eviction side effects. Misses use the normal function.
+fn pageFastPath(f:int)
+    unsafe
+        if load(40) != 0 or load(50) != 0
+            return
+        end
+        fixed writing = f == lookup("workWrite")
+        if not writing and f != lookup("workRead")
+            return
+        end
+        # rax = page, rcx = cache entry, page zero always uses the slow path.
+        hex("4889f848c1e80c")
+        fixed low = jump("0f84")
+        hex("4889c183e17f48c1e10449bb")
+        wide(3145728+1024)
+        hex("4c01d9483901")
+        fixed miss = jump("0f85")
+        hex("488b4908")
+        if writing
+            hex("488934f9")
+        else
+            hex("488b04f9")
+        end
+        hex("31d2c3")
+        resolve(low)
+        resolve(miss)
+    end
+end

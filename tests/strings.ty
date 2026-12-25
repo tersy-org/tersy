@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Record
+    name:str
+    note:str?
+end
+fn decorate(s:str) -> str
+    return "["+s+"]"
+end
+fn bad()
+    fail "bad " + to_str(9)
+end
+fn main()
+    fixed part = to_str(42)
+    fixed key = "x" + part
+    fixed other = "x4" + to_str(2)
+    print(key == other)
+    print(other != "x42")
+    fixed map = Map[str,str]()
+    map[key] = decorate(key)
+    map[other] = map["x42"] + "!"
+    print(map["x42"])
+    print(len(map) == map.len())
+    fixed saved = map.copy()
+    map.remove(other)
+    print(len(map))
+    print(saved["x42"])
+    fixed words = [key, "abc" + part]
+    words.remove(other)
+    print(len(words))
+    print(words.len())
+    print(len(words[0]))
+    print(words[0].len())
+    fixed obj = Record(key,other)
+    fixed copyObj = obj.copy()
+    obj.name = "new" + part
+    obj.note = empty
+    fixed note = copyObj.note
+    if note != empty
+        print(note)
+    end
+    print(copyObj.name)
+    fixed opts = List[str?]()
+    opts.add("x" + part)
+    opts.remove("x42")
+    print(opts.len())
+    def? any = "abc" + key
+    any = key + "!"
+    if any is str
+        print(any)
+    end
+    bad() else err
+        print(err)
+    end
+    parallel
+        fixed first = decorate(key)
+        fixed second = "again" + part
+    end
+    print(first+second)
+end

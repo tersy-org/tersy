@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Linux AMD64. rbx is the bottom of the current segment and r14 the
+# remaining OS stack allowance below it. A fast path stays in place.
+# Per-frame accounting records the deepest temporary expression stack.
+fn segmentFrame() -> int
+    unsafe
+        hex("49ba")
+        fixed frame = pc()
+        wide(0)
+        hex("4989e34929db4d39d3731649bb000000000000000048b8")
+        wide(4194304+load(95))
+        hex("ffd0554889e549bb")
+        wide(0)
+        hex("4c29dc")
+        fixed info = allocate(3)
+        save(info,load(96))
+        save(96,info)
+        return frame
+    end
+end
+
+fn adjustTemps(delta:int)
+    unsafe
+        if linuxTarget()
+            fixed info = load(96)
+            save(info+1,load(info+1)+delta)
+            if load(info+1) < 0
+                abort("expression stack underflow")
+            end
+            save(info+2,max(load(info+2),load(info+1)))
+        end
+    end
+end
+
+fn finishSegment(frame:int,n:int)
+    unsafe
+        fixed info = load(96)
+        if load(info+1) != 0
+            abort("unbalanced expression stack")
+        end
+        # Includes space for the return address, saved registers and traps.
+        patch(frame,n+load(info+2)+160,8)
+        patch(frame+47,n,8)
+        save(96,load(info))
+    end
+end
+
+# Growth and return stubs. r10 carries required bytes and r11 the incoming
+# argument bytes. Save the six register arguments and copy the stack ones.
+# A 256 KiB growth step is enlarged for big frames or trimmed to RLIMIT.
+# The return stub switches back before munmap and preserves rax, rdx, rcx.
+fn segmentHelper()
+    unsafe
+        save(95,pc())
+        # Save incoming registers while the old segment is still active.
+        hex("57565251415041514153")
+        # Add unused space above rbx to r14. Trap if the frame cannot fit.
+        hex("488d4424404829d84c01f04c39d00f82b2000000")
+        # Select max(required, min(remaining, 256 KiB)).
+        hex("be000004004839c6480f47f04c39d6490f42f2")
+        # Save the remaining allowance. Include arguments and the header.
+        hex("4829f0504c01de4881c610010000")
+        # mmap private anonymous read/write pages. Negative errno goes to oom.
+        hex("31ffba0300000041ba2200000049c7c0ffffffff4531c9b8090000000f054885c0787c")
+        # Header words hold prior rbx, r14, rsp and the mapping length.
+        hex("4889184c897008488d4c24484889481048897018")
+        # Place stack arguments above the usable bytes, aligned down to 16.
+        hex("488d9800010000415e59488d7c30f04829cf4883e7f04989fa")
+        # Copy stack arguments, restore registers and push the release address.
+        hex("488d742440f3a441594158595a5e5f415b4c89d4488d05040000005041ffe3")
+        # Switch back, unmap the finished segment and return to the caller.
+        hex("488dbb00ffffff488b1f4c8b7708488b6710488b77185051b80b0000000f055958c3")
+        # Overflow and allocation failure use write and exit_group directly.
+        hex("488d352d000000ba0f000000eb0c488d352e000000ba0e000000bf02000000b801000000")
+        hex("0f05bf01000000b8e70000000f050f0b")
+        # Newline-terminated diagnostics. No heap or function calls needed.
+        hex("737461636b206f766572666c6f770a6f7574206f66206d656d6f72790a")
+    end
+end

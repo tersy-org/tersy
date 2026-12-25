@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+use "./modules/values": Value, identity, number
+use math as m
+
+fn main()
+    fixed paths = args()
+    if paths.len() == 0
+        print("Pass a file containing an integer")
+        return
+    end
+    fixed n = number(paths[0]) else err
+        print("failed: {err}")
+        return
+    end
+    fixed wrapped = Value[int](identity[int](n))
+    def? data = wrapped.item
+    if data is int
+        print("square of {data} = {m.square(data)}")
+    end
+end

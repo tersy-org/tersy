@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn main()
+    def words = args()
+    if words.len() == 0
+        words = ["rain","sun","rain"]
+    end
+    fixed seen = List[str]()
+    fixed counts = Map[str,int]()
+    for word in words
+        if not counts.has(word)
+            seen.add(word)
+            counts[word] = 0
+        end
+        counts[word] = counts[word]+1
+    end
+    for word in seen
+        print("{word} {counts[word]}")
+    end
+end

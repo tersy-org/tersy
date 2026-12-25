@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn main()
+    fixed count = try parse_int(args()[0])
+    def i = 0
+    def total = 0
+    while i < count
+        fixed text = "item" + to_str(i)
+        total = total+len(text)
+        i = i+1
+    end
+    print(total)
+end

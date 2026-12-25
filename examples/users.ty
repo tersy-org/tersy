@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type User
+    name: str
+    age: int
+    friend: User?
+end
+
+fn main()
+    fixed users = List[User]()
+    fixed names = Map[str, User]()
+    if true
+        fixed ana = User("Ana", 30)
+        fixed bo = User("Bo", 20)
+        users.add(ana)
+        users.add(bo)
+        ana.friend = bo
+        bo.friend = ana
+        names["Ana"] = ana
+        names["Bo"] = bo
+    end
+    for user in users
+        print(user.name)
+        fixed friend = user.friend
+        if friend != empty
+            print(friend.name)
+        end
+    end
+    users.remove(names["Bo"])
+    print(names.len())
+    print(users[0].friend == empty)
+end

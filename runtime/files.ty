@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Platform primitives use negative results for errors.
+fn pathBytes(path:str) -> int
+    unsafe
+        fixed n = length(path)
+        def i = 0
+        while i < n
+            if byteAt(address(path)+8+i) == 0
+                fail "invalid path"
+            end
+            i = i+1
+        end
+        fixed buf = allocateText(n)
+        transfer(buf+8,address(path)+8,n)
+        poke(buf+8+n,0)
+        return buf
+    end
+end
+
+fn openPath(path:str,flags:int) -> int
+    unsafe
+        fixed buf = try pathBytes(path)
+        fixed fd = fileOpen(buf+8,flags)
+        textDrop(buf)
+        if fd < 0
+            fail "cannot open file"
+        end
+        return fd
+    end
+end
+
+fn readFile(path:str) -> str
+    unsafe
+        fixed fd = try openPath(path,0)
+        def size = 0
+        def capacity = 0
+        def buf = 0
+        # A short read need not mean EOF. Read one chunk before deciding
+        # whether to grow, including when a file exactly fills its buffer.
+        while true
+            fixed n = fileRead(fd,scratch(),65536)
+            if n < 0
+                fileClose(fd)
+                textDrop(buf)
+                fail "cannot read file"
+            end
+            if n == 0
+                fileClose(fd)
+                if size == 0
+                    return ""
+                end
+                return completeText(buf,size)
+            end
+            fixed required = textSize(size,n)
+            if required > capacity
+                fixed next = allocateText(required)
+                if size != 0
+                    transfer(next+8,buf+8,size)
+                    textDrop(buf)
+                end
+                buf = next
+                capacity = textCapacity(buf)
+            end
+            transfer(buf+8+size,scratch(),n)
+            size = required
+        end
+        fail "unreachable file read"
+    end
+end
+
+# A write may consume only a prefix, including on pipes.
+fn writeAll(fd:int,p:int,n:int) -> bool
+    unsafe
+        def i = 0
+        while i < n
+            fixed count = fileWrite(fd,p+i,min(n-i,1048576))
+            if count <= 0
+                return false
+            end
+            i = i+count
+        end
+        return true
+    end
+end
+
+fn writeLine(text:str)
+    unsafe
+        # Strings already contain a trailing newline.
+        if writeAll(1,address(text)+8,length(text)+1) == false
+            abort("cannot write stdout")
+        end
+    end
+end
+
+fn writeFile(path:str,text:str)
+    unsafe
+        fixed fd = try openPath(path,1)
+        fixed ok = writeAll(fd,address(text)+8,length(text))
+        fixed status = fileClose(fd)
+        if ok == false
+            fail "cannot write file"
+        end
+        if status != 0
+            fail "cannot close file"
+        end
+    end
+end

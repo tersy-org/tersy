@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+name: Native compiler tests
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.x'
+          package-manager-cache: false
+      - name: Verify Node.js 26 LTS
+        run: node -e "if (process.versions.node.split('.')[0] !== '26' || !process.release.lts) process.exit(1)"
+      - name: Build Tersy from source with C++17
+        run: ./setup.sh
+      - name: Test a clean bootstrap with modified compiler sources
+        run: ./tests/bootstrap.sh
+      - name: Reproduce the compiler and test on Linux
+        run: ./tests/native.sh
+      - name: Check generated ownership cases
+        run: python3 -B tests/random_ownership.py
+      - name: Compare native results with Python and stress Linux resource limits
+        run: |
+          python3 -B tests/production.py
+          python3 -B tests/optimizer.py
+          sh tests/allocation.sh
+          sh tests/scale.sh
+      - name: Cross-build native compilers
+        run: |
+          ./bootstrap.sh | tee bootstrap.log
+          out=$(awk 'NR == 1 {print $3}' bootstrap.log)
+          mkdir artifact
+          cp "$out/compiler.ty" artifact/
+          cp "$out/stage3" artifact/linux-amd64
+          "$out/stage3" bootstrap --target windows-amd64 artifact/compiler.ty artifact/windows-amd64.exe
+          "$out/stage3" bootstrap --target darwin-arm64 artifact/compiler.ty artifact/darwin-arm64
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-compilers
+          path: artifact/
+          if-no-files-found: error
+  native:
+    needs: bootstrap
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            target: windows-amd64
+            ext: .exe
+          - runner: macos-26
+            target: darwin-arm64
+            ext: ''
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: native-compilers
+          path: artifact
+      - name: Rebuild twice and compare all stages
+        run: |
+          ext="${{ matrix.ext }}"
+          seed="./artifact/${{ matrix.target }}$ext"
+          chmod +x "$seed"
+          "$seed" bootstrap artifact/compiler.ty "stage2$ext"
+          "./stage2$ext" bootstrap artifact/compiler.ty "stage3$ext"
+          cmp "$seed" "stage2$ext"
+          cmp "stage2$ext" "stage3$ext"
+      - name: Compile and execute local programs
+        run: |
+          ext="${{ matrix.ext }}"
+          check_program() {
+            local src="$1" expected="$2" exe actual
+            shift 2
+            exe="./test-${src##*/}"
+            exe="${exe%.ty}$ext"
+            "./stage3$ext" build "$src" "$exe"
+            actual=$("$exe" "$@")
+            if [[ "$actual" != "$expected" ]]; then
+              printf 'Unexpected output for %s\n%s\n' "$src" "$actual" >&2
+              exit 1
+            fi
+          }
+          check_program examples/main.ty 'above 100'
+          check_program examples/users.ty $'Ana\nBo\nBo\nAna\n1\ntrue'
+          check_program examples/number.ty 'square of 12 = 144' examples/number.txt
+          check_program examples/parallel.ty $'sum: 24\nsquare of 12: 144\nsquare of 12: 144\ndone' examples/number.txt examples/number.txt
+          check_program examples/hello.ty $'999\n999\n999'
+          check_program tests/optimized.ty $'484\n1\n6\n123456\n7\n0\n8\n0\n129\n375\n247\n123\nv-1\nfallback\nokv1'
+          check_program tests/integers.ty $'true\ntrue\n3037000499\n-9223372036854775808\n9223372036854775807\n17\n18'
+          check_program tests/aliases.ty $'9\n7\nok7' alias-output.txt
+          check_program tests/churn.ty '10000' 10000
+          check_program tests/splice.ty $'true\n3'
+          check_program tests/paths.ty $'true\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\n4\n5'
+          check_program tests/tree.ty $'36\n6\n4\n36'
+          check_program tests/growth.ty $'20\n10\n19\n19\n0\n0' 20
+          check_program tests/control.ty $'19\nb2\nflow ok\nfalse\ntrue\nfalse\ntrue\ntrue\n3'
+          check_program tests/strings.ty $'true\nfalse\n[x42]!\ntrue\n0\n[x42]!\n1\n1\n5\n5\nx42\nx42\n0\nx42!\nbad 9\n[x42]again42'
+          check_program tests/text_lifetime.ty $'value-42\ntrue\nfalse\n10'
+          check_program tests/million.ty '9888890' 1000000
+          check_program tests/memory.ty $'3000000\n2999999'
+      - name: Verify ad hoc signatures and linkage
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --strict --verbose=4 stage3
+          codesign --verify --strict --verbose=4 test-parallel
+          codesign -dv --verbose=4 test-parallel 2>&1 | grep 'Signature=adhoc'
+          otool -L test-parallel | grep '/usr/lib/libSystem.B.dylib'
+
+
+  package:
+    needs: [bootstrap, native]
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: native-compilers
+          path: artifact
+      - run: ./scripts/package.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: tested-packages
+          path: dist/
+          if-no-files-found: error

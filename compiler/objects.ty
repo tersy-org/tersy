@@ -1,0 +1,855 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Stable metadata indices below the token range.
+# Positive descriptors are required handles, negative ones optional.
+fn allocate(n:int) -> int
+    unsafe
+        fixed p = TYPE_BASE+load(32)
+        if p+n >= TOKEN_BASE
+            problem("type table full. Try splitting the program")
+        end
+        save(32,load(32)+n)
+        return p
+    end
+end
+
+# Only application frames manage string roots. Compiler token addresses
+# stay valid throughout one compilation.
+fn counted(t:int) -> bool
+    unsafe
+        if load(42) != 0
+            if t == 3
+                return true
+            end
+        end
+        return managed(t)
+    end
+end
+
+fn managed(t:int) -> bool
+    if t < 0
+        return true
+    end
+    return t >= TYPE_BASE
+end
+
+# Descriptor fields: previous, mode, name/key type, field count/element.
+fn record(s:str) -> int
+    unsafe
+        fixed key = address(s)
+        def p = load(33)
+        while p != 0
+            if load(p+1) == 0
+                if load(p+2) == key
+                    return p
+                end
+            end
+            p = load(p)
+        end
+        return 0
+    end
+end
+
+fn containerType(mode:int,key:int,item:int) -> int
+    unsafe
+        def p = load(33)
+        while p != 0
+            if load(p+1) == mode
+                if load(p+2) == key
+                    if load(p+3) == item
+                        return p
+                    end
+                end
+            end
+            p = load(p)
+        end
+        p = allocate(6)
+        save(p,load(33))
+        save(33,p)
+        save(p+1,mode)
+        save(p+2,key)
+        save(p+3,item)
+        return p
+    end
+end
+
+fn containerName(s:str) -> int
+    if s == "List"
+        return 1
+    end
+    if s == "Map"
+        return 2
+    end
+    return 0
+end
+
+fn containerSpec(mode:int) -> int
+    need("[")
+    def key = 1
+    if mode == 2
+        key = typ()
+        if managed(key)
+            problem("object key. Try a scalar key")
+        end
+        need(",")
+    end
+    fixed item = typ()
+    need("]")
+    return containerType(mode,key,item)
+end
+
+fn fieldIndex(t:int,s:str) -> int
+    unsafe
+        def i = 0
+        while i < load(t+3)
+            if load(t+4+i*2) == address(s)
+                return i
+            end
+            i = i+1
+        end
+        return -1
+    end
+end
+
+fn declareRecord(s:str,fields:int)
+    unsafe
+        if record(s) != 0
+            problem("duplicate type. Try another name")
+        end
+        fixed t = allocate(5+3*fields)
+        save(t,load(33))
+        save(33,t)
+        save(t+2,address(s))
+    end
+end
+
+fn readRecord()
+    unsafe
+        fixed t = record(name())
+        if t == 0
+            problem("unknown record. Try checking type declarations")
+        end
+        need(";")
+        while accept("end") == false
+            fixed key = name()
+            if fieldIndex(t,key) >= 0
+                problem("duplicate field. Try another name")
+            end
+            fixed n = load(t+3)
+            need(":")
+            save(t+4+n*2,address(key))
+            save(t+5+n*2,typ())
+            save(t+3,n+1)
+            need(";")
+        end
+        need(";")
+    end
+end
+
+fn compatible(actual:int,want:int)
+    if want < 0
+        if actual == 4
+            return
+        end
+        if actual == -want
+            if boxed(want)
+                argValue(0)
+                if want == -3
+                    call(lookup("textBox"))
+                else
+                    call(lookup("box"))
+                end
+                keep(want)
+            end
+            return
+        end
+    end
+    requireType(actual,want)
+end
+
+fn flag(t:int,mode:int) -> int
+    if t == 3
+        return 4
+    end
+    if boxed(t)
+        return 3
+    end
+    if managed(t)
+        if mode == 0
+            if t > 0
+                return 2
+            end
+        end
+        return 1
+    end
+    return 0
+end
+
+fn storeSlot(p:int)
+    if arm()
+        armMem(true,0,29,frameOffset(p))
+        return
+    end
+    hex("488985")
+    slot(p)
+end
+
+fn readSlot(p:int)
+    if arm()
+        armMem(false,0,29,frameOffset(p))
+        return
+    end
+    hex("488b85")
+    slot(p)
+end
+
+fn hidden(t:int) -> int
+    fixed p = bind("",t,false)
+    storeSlot(p)
+    return p
+end
+
+fn keep(t:int) -> int
+    if counted(t)
+        hidden(t)
+    end
+    return t
+end
+
+fn retainValue(t:int)
+    if counted(t)
+        pushValue()
+        argValue(0)
+        if t == 3
+            call(lookup("textPin"))
+        else
+            call(lookup("pin"))
+        end
+        popValue()
+    end
+end
+
+fn release(p:int)
+    unsafe
+        if load(p+1) == 5
+            dropDynamic(p)
+        end
+        if counted(load(p+1))
+            argLocal(0,p)
+            if load(p+1) == 3
+                call(lookup("textDrop"))
+            else
+                call(lookup("drop"))
+            end
+        end
+    end
+end
+
+fn localsEnd() -> int
+    unsafe
+        return 9000000+load(16)*3
+    end
+end
+
+fn cleanup(first:int)
+    def p = localsEnd()
+    while p > first
+        p = p-3
+        release(p)
+    end
+end
+
+fn rewind(first:int)
+    unsafe
+        cleanup(first)
+        save(16,(first-9000000)/3)
+    end
+end
+
+fn preserve(first:int)
+    if localsEnd() > first
+        pushValue()
+        rewind(first)
+        popValue()
+    end
+end
+
+fn returnRoots()
+    unsafe
+        if load(34) != 0
+            pushValue()
+            if arm()
+                armSave(1)
+            else
+                hex("5252")
+            end
+            if load(43) == 0
+                cleanup(9000000)
+            else
+                cleanup(load(43))
+                if load(46) != 0
+                    release(load(46))
+                end
+            end
+            if arm()
+                armPop(1)
+                armPop(0)
+            else
+                adjustTemps(-16)
+                hex("5a5a584883c408")
+            end
+        end
+    end
+end
+
+fn writeItem(item:int,mode:int,base:int,k:int,container:int,building:bool,recordType:int,receiver:int)
+    unsafe
+        fixed actual = expression(1)
+        compatible(actual,item)
+        if boxed(item)
+            invalidateChecks()
+        end
+        if mode == 0
+            if reference(item)
+                if actual != 4
+                    if load(63) == 0
+                        if original(load(62)) != 1
+                            fieldEvidence(recordType,k,1)
+                        end
+                        if load(62) < load(65)
+                            fieldEvidence(recordType,k,1)
+                        end
+                    end
+                end
+            end
+        end
+        requirePrivate(item)
+        if flag(item,mode) == 2
+            if load(35) != 1
+                problem("required field needs ownership. Try copy()")
+            end
+        end
+        proofStore(base,k,container,item,building,receiver)
+        argValue(2)
+        argument(1)
+        argument(0)
+        argNumber(3,flag(item,mode))
+        def code = mode
+        if mode == 2
+            if load(container+2) == 3
+                code = 10
+            end
+        end
+        argNumber(4,code)
+        call(lookup("put"))
+    end
+end
+
+fn construct(t:int) -> int
+    unsafe
+        fixed id = newIdentity()
+        call(lookup("make"))
+        fixed obj = hidden(t)
+        if load(t+1) == 0
+            def i = 0
+            while i < load(t+3)
+                fixed item = load(t+5+i*2)
+                readSlot(obj)
+                pushValue()
+                constant(i)
+                pushValue()
+                if current() == ")"
+                    if item >= 0
+                        problem("missing argument. Try supplying every required field")
+                    end
+                    argument(1)
+                    argument(0)
+                    argNumber(2,0)
+                    argNumber(3,1)
+                    argNumber(4,0)
+                    call(lookup("put"))
+                else
+                    if i > 0
+                        need(",")
+                    end
+                    writeItem(item,0,id,i,0,true,t,0)
+                end
+                i = i+1
+            end
+        end
+        need(")")
+        readSlot(obj)
+        resultFacts(id,0,1)
+        save(35,1)
+        return t
+    end
+end
+
+fn appendValue(item:int,base:int,container:int,building:bool)
+    requirePrivate(item)
+    proofStore(base,0,container,item,building,0)
+    argValue(1)
+    argument(0)
+    argNumber(2,flag(item,1))
+    call(lookup("add"))
+end
+
+fn listLiteral() -> int
+    unsafe
+        fixed id = newIdentity()
+        call(lookup("make"))
+        # The empty list already owns a root if its first element fails.
+        fixed obj = hidden(TYPE_BASE)
+        pushValue()
+        fixed item = expression(1)
+        if item == 0
+            problem("missing list value. Try a typed list")
+        end
+        if item == 4
+            problem("unknown list element. Try a typed list")
+        end
+        fixed t = containerType(1,1,item)
+        save(obj+1,t)
+        save(34,1)
+        appendValue(item,id,t,true)
+        while accept(",")
+            readSlot(obj)
+            pushValue()
+            compatible(expression(1),item)
+            appendValue(item,id,t,true)
+        end
+        need("]")
+        readSlot(obj)
+        resultFacts(id,0,1)
+        save(35,1)
+        return t
+    end
+end
+
+fn methodCall(t:int,s:str,origin:int) -> int
+    unsafe
+        fixed base = load(61)
+        if find(s,true) != 0
+            argumentType(t,t)
+        end
+        resultFacts(0,0,0)
+        fixed mode = load(t+1)
+        if s == "copy"
+            need(")")
+            argValue(0)
+            call(lookup("copy"))
+            resultFacts(newIdentity(),0,1)
+            save(35,1)
+            return keep(t)
+        end
+        fixed f = find(s,true)
+        if load(43) != 0
+            if origin == 0
+                # A user method named has may have arbitrary side effects.
+                if f != 0
+                    rejectShared()
+                end
+                if s != "has"
+                    if s != "len"
+                        rejectShared()
+                    end
+                end
+            end
+        end
+        if f != 0
+            if load(f+3) < 0
+                verifyWorker(f)
+                workerLinks(t)
+                fixed argTypes = -load(f+3)
+                requireType(load(argTypes),t)
+                pushValue()
+                def count = 1
+                if load(argTypes+1) != 0
+                    argumentType(expression(1),load(argTypes+1))
+                    workerArgument(load(argTypes+1))
+                    pushValue()
+                    count = 2
+                    while load(argTypes+count) != 0
+                        need(",")
+                        argumentType(expression(1),load(argTypes+count))
+                        workerArgument(load(argTypes+count))
+                        pushValue()
+                        count = count+1
+                    end
+                end
+                need(")")
+                if load(f+5) != 0
+                    problem("method may fail. Try a direct call with try")
+                end
+                emitCall(f,count)
+                afterCall(f)
+                save(35,0)
+                return keep(load(f+2))
+            end
+        end
+        if mode == 0
+            problem("unknown method. Try a field name")
+        end
+        if s == "len"
+            need(")")
+            argValue(0)
+            call(lookup("len"))
+            return 1
+        end
+        pushValue()
+        def item = load(t+3)
+        if mode == 2
+            item = load(t+2)
+        end
+        compatible(expression(1),item)
+        need(")")
+        if s == "add"
+            requireType(mode,1)
+            appendValue(item,base,t,false)
+            return 0
+        end
+        argValue(1)
+        argument(0)
+        argNumber(2,mode)
+        if s == "remove"
+            call(lookup("remove"))
+            forgetEdges()
+            return 0
+        end
+        if s == "has"
+            call(lookup("has"))
+            return 2
+        end
+        problem("unknown method. Try len or has")
+        return 0
+    end
+end
+
+fn postfix(t:int,assign:bool) -> int
+    unsafe
+        def item = t
+        while true
+            def index = accept("[")
+            if index == false
+                if accept(".") == false
+                    return item
+                end
+            end
+            fixed origin = load(35)
+            save(35,0)
+            if item == 3
+                if index
+                    problem("string indexing unsupported. Try slice")
+                end
+                need("len")
+                need("(")
+                need(")")
+                argValue(0)
+                call(lookup("length"))
+                return 1
+            end
+            if item < TYPE_BASE
+                problem("expected object. Try checking for empty")
+            end
+            fixed recordType = item
+            fixed receiver = load(62)
+            fixed mode = load(item+1)
+            fixed base = load(61)
+            def k = 0
+            def container = 0
+            def method = false
+            if index
+                if mode == 0
+                    problem("record index. Try a field name")
+                end
+                container = item
+                pushValue()
+                requireType(expression(1),load(item+2))
+                need("]")
+                item = load(item+3)
+            else
+                fixed key = name()
+                if accept("(")
+                    method = true
+                    item = methodCall(item,key,origin)
+                else
+                    requireType(mode,0)
+                    fixed i = fieldIndex(item,key)
+                    if i < 0
+                        problem("unknown field. Try a declared field")
+                    end
+                    pushValue()
+                    constant(i)
+                    k = i
+                    item = load(item+5+i*2)
+                    # Reading or changing a scalar does not expose its receiver.
+                    if receiver != 0
+                        if base != 0
+                            if reference(item) == false
+                                save(base+3,load(base+3)-1)
+                            end
+                        end
+                    end
+                end
+            end
+            if method == false
+                if assign
+                    if accept("=")
+                        if load(43) != 0
+                            if origin == 0
+                                rejectShared()
+                            end
+                        end
+                        pushValue()
+                        writeItem(item,mode,base,k,container,false,recordType,receiver)
+                        return 0
+                    end
+                end
+                argValue(1)
+                argument(0)
+                argNumber(2,mode)
+                call(lookup("get"))
+                def child = 0
+                if mode == 0
+                    child = fieldFact(base,k)
+                    if child != 0
+                        save(child+3,load(child+3)+1)
+                        if item < 0
+                            item = -item
+                        end
+                    end
+                end
+                if mode == 0 and item < 0 and fieldChecked(receiver,k)
+                    if boxed(item)
+                        keep(item)
+                        argValue(0)
+                        call(lookup("unbox"))
+                        retainValue(-item)
+                    end
+                    item = -item
+                end
+                resultFacts(child,0,0)
+                keep(item)
+                save(35,0)
+            end
+        end
+        return item
+    end
+end
+
+# Both loop forms advance by insertion serial and read the selected value.
+# The caller patches the stop branch after emitting the loop body.
+fn nextItem(obj:int,cursor:int,last:int) -> int
+    readSlot(obj)
+    argValue(0)
+    argLocal(1,cursor)
+    argLocal(2,last)
+    call(lookup("next"))
+    storeSlot(cursor)
+    testValue()
+    fixed stop = jump("0f84")
+    argValue(1)
+    argLocal(0,obj)
+    argNumber(2,4)
+    call(lookup("get"))
+    return stop
+end
+
+fn iteration()
+    unsafe
+        fixed before = localsEnd()
+        fixed s = name()
+        need("in")
+        fixed t = expression(1)
+        if t < TYPE_BASE
+            problem("expected container. Try a list")
+        end
+        if load(t+1) == 0
+            problem("cannot iterate a record. Try a list")
+        end
+        retainValue(t)
+        preserve(before)
+        fixed obj = hidden(t)
+        call(lookup("limit"))
+        fixed last = hidden(1)
+        constant(0)
+        fixed cursor = hidden(1)
+        if accept("parallel")
+            need(";")
+            parallelIteration(obj,cursor,last,t,s)
+            rewind(before)
+            return
+        end
+        need(";")
+        fixed outerLoop = load(65)
+        save(65,localsEnd())
+        forgetEdges()
+        fixed snapshot = snapshotFacts()
+        fixed start = pc()
+        fixed stop = nextItem(obj,cursor,last)
+        fixed p = bind(s,load(t+3),false)
+        checkedLocal(p)
+        storeSlot(p)
+        beginLoop(p,start)
+        block()
+        need("end")
+        rewind(p)
+        mergeFacts(snapshot,2)
+        save(65,outerLoop)
+        back(start)
+        endLoop()
+        resolve(stop)
+        rewind(before)
+    end
+end
+
+fn narrowCandidate() -> int
+    unsafe
+        fixed p = local(current())
+        if p == 0
+            return 0
+        end
+        if load(p+1) >= 0
+            if reference(load(p+1)) == false
+                return 0
+            end
+        end
+        fixed start = load(10)
+        if start+6 >= load(11)
+            return 0
+        end
+        if textAt(start+2) != "!="
+            if textAt(start+2) != "=="
+                return 0
+            end
+        end
+        if stringAt(load(start+4)) != "empty"
+            return 0
+        end
+        if stringAt(load(start+6)) != ";"
+            return 0
+        end
+        if textAt(start+2) == "=="
+            return -p
+        end
+        return p
+    end
+end
+
+# A dynamic local stores a runtime type tag immediately before its value.
+fn dropDynamic(p:int)
+    readSlot(p-3)
+    compareValue(3)
+    fixed other = jump("0f85")
+    argLocal(0,p)
+    call(lookup("textDrop"))
+    resolve(other)
+    readSlot(p-3)
+    compareValue(TYPE_BASE)
+    fixed skip = jump("0f8c")
+    argLocal(0,p)
+    call(lookup("drop"))
+    resolve(skip)
+end
+
+fn dynamicStore(p:int,t:int)
+    if t <= 0 or t == 4
+        problem("invalid dynamic value. Try a non-optional value")
+    end
+    if t == 5
+        problem("unknown value. Try an is check")
+    end
+    storeSlot(p)
+    constant(t)
+    storeSlot(p-3)
+end
+
+fn dynamicCondition(p:int) -> int
+    need("is")
+    fixed t = typ()
+    if t <= 0
+        problem("optional tag. Try a concrete type")
+    end
+    readSlot(p-3)
+    compareValue(t)
+    if arm()
+        small(2594117600)
+    else
+        hex("0f94c0480fb6c0")
+    end
+    return t
+end
+
+fn boxed(t:int) -> bool
+    if t >= 0
+        return false
+    end
+    return t >= -3
+end
+
+fn scalarType(t:int) -> int
+    if accept("?")
+        return -t
+    end
+    return t
+end
+
+# Only the non-empty branch gets an unboxed local. Keep the original root
+# in its frame slot until the surrounding scope ends.
+fn branchBody(narrow:int) -> bool
+    unsafe
+        if narrow <= 0
+            return block()
+        end
+        fixed t = load(narrow+1)
+        if boxed(t)
+            fixed key = stringAt(load(narrow))
+            save(narrow,address(""))
+            argLocal(0,narrow)
+            call(lookup("unbox"))
+            retainValue(-t)
+            fixed alias = bind(key,-t,false)
+            storeSlot(alias)
+            fixed result = block()
+            rewind(alias)
+            save(narrow,address(key))
+            return result
+        end
+        checkedLocal(narrow)
+        fixed flags = load(narrow+2)
+        if t < 0
+            save(narrow+2,flags-flags%2)
+            save(narrow+1,-t)
+        end
+        fixed result = block()
+        save(narrow+1,t)
+        save(narrow+2,flags)
+        return result
+    end
+end
+
+fn boxComparison(op:str,left:int,right:int) -> int
+    if left > 0
+        if left != 4
+            requireType(left,-right)
+            fixed saved = hidden(1)
+            popValue()
+            compatible(left,right)
+            pushValue()
+            readSlot(saved)
+        end
+    else
+        compatible(right,left)
+    end
+    argValue(1)
+    argument(0)
+    if op == "=="
+        call(lookup("equalBox"))
+    else
+        if op != "!="
+            problem("optional operand. Try checking for empty")
+        end
+        call(lookup("differentBox"))
+    end
+    return 2
+end

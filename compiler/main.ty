@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn arg(i:int) -> str
+    unsafe
+        fixed p = argv(i)
+        def n = 0
+        while byteAt(p+n) != 0
+            n = n+1
+        end
+        return newText(p,n)
+    end
+end
+
+fn main()
+    unsafe
+        if argc() < 3
+            fail "usage: check source.ty | build source.ty [output] | bootstrap trusted.ty output"
+        end
+        fixed mode = arg(1)
+        save(50,hostTarget())
+        def index = 2
+        if mode != "check"
+            if arg(2) == "--target"
+                if argc() < 5
+                    fail "expected target and .ty path"
+                end
+                index = 4
+                fixed os = arg(3)
+                save(50,0)
+                if os == "windows-amd64"
+                    save(50,1)
+                else
+                    if os == "darwin-arm64"
+                        save(50,2)
+                    else
+                        if os != "linux-amd64"
+                            fail "unsupported target"
+                        end
+                    end
+                end
+            end
+        end
+        fixed path = arg(index)
+        if mode != "check"
+            if mode != "build"
+                if mode != "bootstrap"
+                    fail "expected check, build or bootstrap"
+                end
+            end
+        end
+        if sourcePath(path) == false
+            fail "expected a .ty source path"
+        end
+        if argc() > index+2
+            fail "too many arguments"
+        end
+        def output = ""
+        if argc() == index+2
+            if mode == "check"
+                fail "check expects one source path"
+            end
+            output = arg(index+1)
+        else
+            if mode == "bootstrap"
+                fail "specify a fresh output path"
+            end
+            output = newText(address(path)+8,length(path)-3)
+            if load(50) != hostTarget()
+                if arm()
+                    output = join(output,".darwin-arm64")
+                end
+                if windows()
+                    output = join(output,".windows-amd64")
+                end
+                if load(50) == 0
+                    output = join(output,".linux-amd64")
+                end
+            end
+            if windows()
+                output = join(output,".exe")
+            end
+        end
+        save(13,address(path))
+        save(10,TOKEN_BASE)
+        save(11,TOKEN_BASE)
+        fixed source = try readFile(path)
+        seed()
+        scan(coreLibrary())
+        if mode != "bootstrap"
+            scan(objectLibrary())
+        end
+        save(14,load(11))
+        save(79,load(11))
+        scan(source)
+        if mode == "bootstrap"
+            save(14,load(11))
+        else
+            expand(path)
+            save(40,1)
+        end
+        startImage()
+        if windows()
+            pe()
+            winEntry()
+        else
+            if arm()
+                armEntry()
+            else
+                elf()
+                entry(29)
+            end
+        end
+        if arm()
+            armPrimitives()
+        else
+            primitives()
+        end
+        if mode == "bootstrap"
+            # Linux mremap(old,oldBytes,newBytes,MREMAP_MAYMOVE).
+            # Other hosts never call this compiler-only intrinsic.
+            if linuxTarget()
+                leaf("resizeMapping",1,111,"41ba01000000b8190000000f05")
+            else
+                save(declare("resizeMapping",1,111),pc())
+            end
+            save(declare("hostTarget",1,0),pc())
+            constant(load(50))
+            if arm()
+                armImm(1,0)
+                small(3596551104)
+            else
+                hex("31d2c3")
+            end
+        end
+        signatures()
+        fixed root = lookup("main")
+        if root != 0
+            save(12,load(load(root+4)+1))
+            if load(root+2) != 0
+                problem("main cannot return a value. Try fn main()")
+            end
+            if load(root+3) != 0
+                problem("main takes no parameters. Try args()")
+            end
+        end
+        functions()
+        if mode == "check"
+            return
+        end
+        if root == 0
+            problem("missing entry point. Try fn main()")
+        end
+        save(29,load(root))
+        if load(40) != 0
+            save(41,load(lookup("finish")))
+        end
+        link()
+        if arm()
+            machImage()
+        end
+        if load(50) == 0
+            patch(152,pc(),8)
+            patch(160,pc(),8)
+        end
+        writeImage(output)
+    end
+end
+
+fn windows() -> bool
+    unsafe
+        return load(50) == 1
+    end
+end
+
+fn sourcePath(path:str) -> bool
+    unsafe
+        fixed n = length(path)
+        if n <= 3
+            return false
+        end
+        return newText(address(path)+8+n-3,3) == ".ty"
+    end
+end

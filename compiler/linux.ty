@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Globals and scratch are separate from the paged compiler workspace.
+fn scratchOffset() -> int
+    return 4096
+end
+
+fn initialBytes() -> int
+    unsafe
+        if load(50) == 0
+            return scratchOffset()+65536
+        end
+        return scratchOffset()+8388608
+    end
+end
+
+fn stackError()
+    unsafe
+        save(73,pc())
+        literal("stack overflow")
+        if arm() == false
+            hex("4889c7e9")
+        end
+        relative(27)
+    end
+end
+
+fn elf()
+    unsafe
+        hex("7f454c4602010100")
+        wide(0)
+        hex("02003e0001000000")
+        wide(4194536)
+        wide(64)
+        wide(0)
+        small(0)
+        hex("400038000300000000000000")
+        small(1)
+        small(6)
+        wide(0)
+        wide(3145728)
+        wide(3145728)
+        wide(0)
+        wide(initialBytes())
+        wide(4096)
+        small(1)
+        small(5)
+        wide(0)
+        wide(4194304)
+        wide(4194304)
+        wide(0)
+        wide(0)
+        wide(4096)
+        small(1685382481)
+        small(6)
+        save(20,232)
+    end
+end
+
+fn entry(mainLabel:int)
+    unsafe
+        hex("4989e749bd")
+        wide(3145728+scratchOffset())
+        # Read RLIMIT_STACK once. Each worker starts with the same allowance.
+        # The kernel's initial stack only holds argv and the entry stub.
+        hex("4883ec104889e6bf03000000b8610000000f054885c0790848c70424000000004c8b34244883c41048b8ffffffffffffff7f4939c64c0f47f04c89342520033000488d5c24c0")
+        call(mainLabel)
+        if load(40) != 0
+            hex("52524889d7")
+            call(41)
+            hex("5a5a")
+        end
+        hex("4885d2750931ffb83c0000000f054889d7")
+        save(27,pc())
+        hex("488b17488d7708bf02000000b8010000000f05bf01000000b8e70000000f05")
+        segmentHelper()
+        save(97,pc())
+        literal("out of memory starting parallel worker")
+        hex("4889c7e9")
+        relative(27)
+        save(45,pc())
+        literal("cannot start or join parallel worker")
+        hex("4889c7e9")
+        relative(27)
+        save(26,pc())
+        literal("integer overflow or division by zero")
+        hex("4889c7e9")
+        relative(27)
+    end
+end
+
+# Each intrinsic is a leaf with a checked scalar signature.
+fn leaf(s:str,result:int,args:int,code:str)
+    unsafe
+        fixed f = declare(s,result,args)
+        save(f,pc())
+        hex(code)
+        hex("31d2c3")
+    end
+end
+
+fn primitives()
+    unsafe
+        leaf("workspace",1,0,"4c89e8")
+        leaf("address",1,3,"4889f8")
+        leaf("stringAt",3,1,"4889f8")
+        leaf("word",1,1,"488b07")
+        leaf("putWord",0,11,"488937")
+        leaf("byteAt",1,1,"0fb607")
+        leaf("poke",0,11,"408837")
+        leaf("transfer",0,111,"4889d1f3a4")
+        if windows()
+            winPrimitives()
+        else
+            # mmap anonymous, private, read/write. Return zero on error.
+            leaf("region",1,1,"4889fe31ffba0300000041ba2200000049c7c0ffffffff4531c9b8090000000f054885c0790231c0")
+            leaf("memory",1,0,"48b80000300000000000")
+            leaf("argc",1,0,"498b07")
+            leaf("argv",1,1,"498b44ff08")
+            leaf("load",1,1,"48b80000300000000000488b04f8")
+            leaf("save",0,11,"48b80000300000000000488934f8")
+            leaf("fileOpen",1,11,"4869f641020000baa4010000b8020000000f05")
+            leaf("fileCreate",1,1,"bec1000000bac0010000b8020000000f05")
+            leaf("fileRead",1,111,"31c00f05")
+            leaf("fileWrite",1,111,"b8010000000f05")
+            leaf("fileClose",1,1,"b8030000000f05")
+        end
+        save(declare("abort",0,3),load(27))
+        save(declare("literals",1,0),pc())
+        literalRef(23)
+        hex("31d2c3")
+        save(declare("boundary",1,0),pc())
+        literalRef(24)
+        hex("31d2c3")
+    end
+end
+
+fn writeImage(path:str)
+    unsafe
+        fixed buf = pathBytes(path) else err
+            abort(err)
+            return
+        end
+        fixed fd = fileCreate(buf+8)
+        textDrop(buf)
+        if fd < 0
+            abort("cannot create output. Try a new file name")
+        end
+        def i = 0
+        while i < pc()
+            fixed count = fileWrite(fd,base()+i,min(1048576,pc()-i))
+            if count <= 0
+                fileClose(fd)
+                abort("cannot write output")
+            end
+            i = i+count
+        end
+        if fileClose(fd) != 0
+            abort("cannot close output")
+        end
+    end
+end

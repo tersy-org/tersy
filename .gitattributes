@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+*.ty text eol=lf
+*.sh text eol=lf
+/tersy text eol=lf

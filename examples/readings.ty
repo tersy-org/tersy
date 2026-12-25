@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn reading(text:str) -> int
+    fixed n = try parse_int(text)
+    if n < -50 or n > 50
+        fail "Reading out of range"
+    end
+    return n
+end
+
+fn main()
+    def inputs = args()
+    if inputs.len() == 0
+        inputs = ["18","15"]
+    end
+    if inputs.len() != 2
+        fail "Pass two temperatures"
+    end
+    parallel
+        fixed start = try reading(inputs[0])
+        fixed finish = try reading(inputs[1])
+    end
+    print("Change: {finish-start} degrees")
+end

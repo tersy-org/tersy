@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+name: Tersy compiler release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Enter a stable version such as 0.2.0'
+        type: string
+        required: true
+
+concurrency:
+  group: publish-tersy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Validate version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          number='(0|[1-9][0-9]*)'
+          pattern="^$number[.]$number[.]$number$"
+          [[ "$VERSION" =~ $pattern ]] || { echo "Enter a stable version such as 0.2.0" >&2; exit 1; }
+
+  test:
+    needs: version
+    uses: ./.github/workflows/native.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-26.04
+    environment: production
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tested-packages
+          path: dist
+      - name: Publish tested compiler archives
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "v$VERSION" *.tar.gz *.zip SHA256SUMS --target "$GITHUB_SHA" --title "Tersy $VERSION" --generate-notes

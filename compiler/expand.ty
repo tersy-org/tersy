@@ -1,0 +1,625 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# The expansion pass rewrites only the untrusted portion of the token stream.
+fn textAt(p:int) -> str
+    unsafe
+        if p >= load(11)
+            return ""
+        end
+        return stringAt(load(p))
+    end
+end
+
+fn spelling(s:str) -> str
+    unsafe
+        return symbol(address(s)+8,length(s))
+    end
+end
+
+fn opens(p:int) -> bool
+    fixed s = textAt(p)
+    if s == "unsafe"
+        return true
+    end
+    if s == "if"
+        return textAt(p-2) != "else"
+    end
+    if s == "while"
+        return true
+    end
+    if s == "for"
+        return true
+    end
+    if s == "parallel"
+        return textAt(p-2) == ";"
+    end
+    if s == "else"
+        if textAt(p+2) == "if"
+            return false
+        end
+        if textAt(p+2) != ";"
+            if letter(atByte(textAt(p+2),0))
+                if textAt(p+2) != "true"
+                    if textAt(p+2) != "false"
+                        return textAt(p+4) == ";"
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+fn definitionEnd(p:int,stop:int) -> int
+    def i = p+2
+    if textAt(p) == "fixed"
+        while i < stop
+            if textAt(i) == ";"
+                return i+2
+            end
+            i = i+2
+        end
+        problem("incomplete constant. Try a scalar value")
+    end
+    def depth = 1
+    while i < stop
+        if opens(i)
+            depth = depth+1
+        end
+        if textAt(i) == "end"
+            depth = depth-1
+            if depth == 0
+                if textAt(i+2) != ";"
+                    problem("unexpected token. Try a newline after end")
+                end
+                return i+4
+            end
+        end
+        i = i+2
+    end
+    problem("incomplete declaration. Try adding end")
+    return stop
+end
+
+# Template fields: next, start, body, stop, number of type variables.
+fn template(s:str) -> int
+    unsafe
+        def p = load(36)
+        while p != 0
+            if textAt(load(p+1)+2) == s
+                return p
+            end
+            p = load(p)
+        end
+        return 0
+    end
+end
+
+fn templates(start:int,stop:int)
+    unsafe
+        def i = start
+        while i < stop
+            save(12,load(i+1))
+            if textAt(i) == "pub"
+                save(55,1)
+                i = i+2
+            end
+            if textAt(i) != "type"
+                if textAt(i) != "fn"
+                    if textAt(i) != "fixed"
+                        problem("expected declaration. Try fn, fixed or type")
+                    end
+                end
+            end
+            fixed endPos = definitionEnd(i,stop)
+            if textAt(i+4) == "["
+                if template(textAt(i+2)) != 0
+                    problem("duplicate template. Try another name")
+                end
+                fixed p = allocate(7)
+                save(p,load(36))
+                save(36,p)
+                save(p+1,i)
+                save(p+3,endPos)
+                save(10,i+6)
+                name()
+                def count = 1
+                while accept(",")
+                    name()
+                    count = count+1
+                end
+                need("]")
+                save(p+2,load(10))
+                save(p+4,count)
+                save(p+5,allocate(count*3))
+            end
+            i = endPos
+        end
+    end
+end
+
+# A specialization records its template and concrete type names.
+fn substitute(s:str,instance:int) -> str
+    unsafe
+        if instance != 0
+            fixed p = load(instance+1)
+            def i = 0
+            while i < load(p+4)
+                if textAt(load(p+1)+6+i*4) == s
+                    return stringAt(load(load(instance+3)+i))
+                end
+                i = i+1
+            end
+        end
+        return s
+    end
+end
+
+fn specialize(p:int,instance:int) -> str
+    unsafe
+        fixed n = load(p+4)
+        # Nested specializations need independent argument storage.
+        fixed args = allocate(n)
+        def key = textAt(load(p+1)+2)
+        def i = 0
+        while i < n
+            if i > 0
+                need(",")
+            end
+            fixed begin = load(10)
+            fixed argName = typeArgument(instance)
+            if instance != 0
+                genericDependencies(load(instance+1),begin,load(10),load(p+5)+i*3)
+            end
+            key = join(key,join(":",join(decimal(length(argName)),join(":",argName))))
+            save(args+i,address(argName))
+            i = i+1
+        end
+        need("]")
+        fixed result = spelling(key)
+        def prior = load(37)
+        while prior != 0
+            if load(prior+2) == address(result)
+                return result
+            end
+            prior = load(prior)
+        end
+        fixed q = allocate(4)
+        save(q+1,p)
+        save(q+2,address(result))
+        save(q+3,args)
+        if load(38) != 0
+            save(load(38),q)
+        else
+            save(37,q)
+        end
+        save(38,q)
+        return result
+    end
+end
+
+fn expandRange(start:int,stop:int,instance:int)
+    unsafe
+        save(10,start)
+        while load(10) < stop
+            fixed pos = load(10)
+            fixed s = substitute(pop(),instance)
+            fixed p = template(s)
+            if p != 0
+                if pos == load(p+1)+2
+                    save(11,load(11)-2)
+                    save(10,load(p+3))
+                else
+                    need("[")
+                    token(specialize(p,instance))
+                end
+            else
+                if s != "pub"
+                    token(s)
+                end
+            end
+        end
+        if load(10) != stop
+            problem("invalid type application. Try checking brackets")
+        end
+    end
+end
+
+fn modulePath(path:str,rel:str) -> str
+    unsafe
+        def file = rel
+        if sourcePath(rel) == false
+            file = join(rel,".ty")
+        end
+        def i = length(path)
+        while i > 0
+            if atByte(path,i-1) == 47
+                return join(newText(address(path)+8,i),file)
+            end
+            i = i-1
+        end
+        return file
+    end
+end
+
+fn imports(path:str,stop:int)
+    unsafe
+        while accept("use")
+            fixed module = pop()
+            if atByte(module,0) == 34
+                fixed rel = unquote(module)
+                if atByte(rel,0) != 46
+                    problem("expected relative module. Try ./name")
+                end
+                fixed file = modulePath(path,rel)
+                fixed data = readFile(file) else ""
+                if data == ""
+                    problem(join("cannot load module. Try checking ",file))
+                end
+                fixed first = load(11)
+                save(13,address(file))
+                scan(data)
+                save(13,address(path))
+                need(":")
+                def more = true
+                while more
+                    fixed wanted = name()
+                    def i = first
+                    def found = false
+                    while i < load(11)
+                        if textAt(i) == "pub"
+                            if textAt(i+4) == wanted
+                                found = true
+                            end
+                        else
+                            problem("private declaration in import. Try a public module")
+                        end
+                        i = definitionEnd(i+2,load(11))
+                    end
+                    if found == false
+                        problem("missing export. Try a public declaration")
+                    end
+                    more = accept(",")
+                end
+            else
+                if module != "math"
+                    if module != "strings"
+                        if module != "os"
+                            if module != "files"
+                                problem("unknown library. Try math, strings, os or files")
+                            end
+                        end
+                    end
+                end
+                if accept(":")
+                    def more = true
+                    while more
+                        fixed item = name()
+                        libraryMember(module,item)
+                        registerImport("",module,item)
+                        more = accept(",")
+                    end
+                else
+                    def alias = module
+                    if accept("as")
+                        alias = name()
+                    end
+                    registerImport(alias,module,"")
+                end
+            end
+            need(";")
+            if load(10) >= stop
+                return
+            end
+        end
+    end
+end
+
+fn registerImport(alias:str,module:str,item:str)
+    unsafe
+        def prior = load(39)
+        while prior != 0
+            if load(prior+1) == address(alias)
+                if load(prior+3) == address(item)
+                    problem("duplicate import. Try a different alias")
+                end
+            end
+            prior = load(prior)
+        end
+        fixed p = allocate(4)
+        save(p,load(39))
+        save(39,p)
+        save(p+1,address(alias))
+        save(p+2,address(module))
+        save(p+3,address(item))
+    end
+end
+
+# A dotted name resolves to an imported module before a local receiver.
+fn moduleAlias(s:str) -> bool
+    unsafe
+        def p = load(39)
+        while p != 0
+            if load(p+1) == address(s)
+                return true
+            end
+            p = load(p)
+        end
+        return false
+    end
+end
+
+fn libraryCall(alias:str,item:str) -> int
+    unsafe
+        def p = load(39)
+        while p != 0
+            if load(p+1) == address(alias)
+                if alias != ""
+                    return libraryMember(stringAt(load(p+2)),item)
+                end
+                if load(p+3) == address(item)
+                    return libraryMember(stringAt(load(p+2)),item)
+                end
+            end
+            p = load(p)
+        end
+        return 0
+    end
+end
+
+fn libraryMember(module:str,s:str) -> int
+    if module == "os"
+        if s == "args"
+            return lookup("arguments")
+        end
+        problem("unknown os member. Try args")
+    end
+    if module == "files"
+        if s == "read_file"
+            return lookup("readFile")
+        end
+        if s == "write_file"
+            return lookup("writeFile")
+        end
+        problem("unknown files member. Try read_file or write_file")
+    end
+    if module == "math"
+        if s == "square"
+            return lookup(s)
+        end
+        if s == "sqrt"
+            return lookup(s)
+        end
+        if s == "abs"
+            return lookup(s)
+        end
+        if s == "max"
+            return lookup(s)
+        end
+        if s == "min"
+            return lookup(s)
+        end
+    else
+        if s == "slice"
+            return lookup(s)
+        end
+        if s == "len"
+            return lookup("length")
+        end
+        if s == "parse_int"
+            return lookup("parseInt")
+        end
+        if s == "to_str"
+            return lookup("decimal")
+        end
+    end
+    problem("unknown library member. Try an exported name")
+    return 0
+end
+
+fn expand(path:str)
+    unsafe
+        fixed start = load(14)
+        fixed stop = load(11)
+        save(10,start)
+        imports(path,stop)
+        fixed user = load(10)
+        fixed after = load(11)
+        templates(stop,after)
+        templates(user,stop)
+        # Plain single-file programs need no token duplication or compaction.
+        if user == start
+            if load(36) == 0
+                if load(55) == 0
+                    prepareRecords(start,stop)
+                    return
+                end
+            end
+        end
+        if after != stop
+            expandRange(stop,after,0)
+        end
+        expandRange(user,stop,0)
+        def q = load(37)
+        while q != 0
+            fixed p = load(q+1)
+            token(textAt(load(p+1)))
+            token(stringAt(load(q+2)))
+            expandRange(load(p+2),load(p+3),q)
+            save(p+6,1)
+            q = load(q)
+        end
+        fixed size = load(11)-after
+        def copied = 0
+        while copied < size
+            save(start+copied,load(after+copied))
+            copied = copied+1
+        end
+        save(11,start+size)
+        prepareRecords(start,start+size)
+    end
+end
+
+fn prepareRecords(start:int,stop:int)
+    unsafe
+        save(10,TOKEN_BASE)
+        def i = start
+        while i < stop
+            fixed nextDecl = definitionEnd(i,stop)
+            if textAt(i) == "type"
+                def fields = 0
+                def pos = i+4
+                while pos < nextDecl
+                    if textAt(pos) == ":"
+                        fields = fields+1
+                    end
+                    pos = pos+2
+                end
+                declareRecord(textAt(i+2),fields)
+            end
+            i = nextDecl
+        end
+    end
+end
+
+# Use canonical token names for compound generic arguments so two
+# instantiations with the same nested type share a single definition.
+fn typeArgument(instance:int) -> str
+    unsafe
+        fixed s = substitute(name(),instance)
+        fixed p = template(s)
+        fixed mode = containerName(s)
+        def result = s
+        if p != 0
+            need("[")
+            result = specialize(p,instance)
+        else
+            if mode != 0
+                need("[")
+                def key = "int"
+                if mode == 2
+                    key = typeArgument(instance)
+                    need(",")
+                end
+                fixed item = typeArgument(instance)
+                need("]")
+                result = spelling(join(s,join("[",join(key,join(",",join(item,"]"))))))
+                fixed alias = allocate(5)
+                save(alias,load(54))
+                save(54,alias)
+                save(alias+1,address(result))
+                save(alias+2,mode)
+                save(alias+3,address(key))
+                save(alias+4,address(item))
+            end
+        end
+        return result
+    end
+end
+
+fn compoundType(s:str) -> int
+    unsafe
+        def p = load(54)
+        while p != 0
+            if load(p+1) == address(s)
+                fixed key = namedType(stringAt(load(p+3)))
+                fixed item = namedType(stringAt(load(p+4)))
+                if managed(key)
+                    problem("object key. Try a scalar key")
+                end
+                return containerType(load(p+2),key,item)
+            end
+            p = load(p)
+        end
+        return 0
+    end
+end
+
+fn namedType(t:str) -> int
+    if t == "int"
+        return 1
+    end
+    if t == "bool"
+        return 2
+    end
+    if t == "str"
+        return 3
+    end
+    fixed r = record(t)
+    if r != 0
+        return r
+    end
+    fixed obj = compoundType(t)
+    if obj != 0
+        return obj
+    end
+    problem("unknown type. Try a declared type")
+    return 0
+end
+
+fn qualified(s:str,propagate:bool) -> int
+    need(".")
+    fixed member = name()
+    fixed f = libraryCall(s,member)
+    if f == 0
+        problem("unknown module. Try a use declaration")
+    end
+    need("(")
+    if f == lookup("arguments")
+        infallible(propagate)
+        need(")")
+        call(f)
+        resultFacts(newIdentity(),0,1)
+        return keep(containerType(1,1,3))
+    end
+    return actuals(f,propagate)
+end
+
+# One vertex per formal parameter. An edge copies a parameter into
+# another use, possibly wrapped in a type constructor. Only a cycle
+# containing a wrapping edge forces unbounded growth.
+fn genericDependencies(src:int,first:int,stop:int,target:int)
+    unsafe
+        if load(src+6) != 0
+            return
+        end
+        def i = first
+        while i < stop
+            def j = 0
+            while j < load(src+4)
+                if textAt(i) == textAt(load(src+1)+6+j*4)
+                    fixed v = load(src+5)+3*j
+                    fixed edge = allocate(3)
+                    save(edge,load(v))
+                    save(edge+1,target)
+                    if stop > first+2
+                        save(edge+2,1)
+                    end
+                    save(v,edge)
+                    save(56,load(56)+1)
+                    checkGrowth(target,v,load(edge+2))
+                    break
+                end
+                j = j+1
+            end
+            i = i+2
+        end
+    end
+end
+
+fn checkGrowth(v:int,goal:int,wrapped:int)
+    unsafe
+        if v == goal and wrapped != 0
+            problem("endless generic expansion. A type keeps wrapping itself")
+        end
+        if load(v+1+wrapped) == load(56)
+            return
+        end
+        save(v+1+wrapped,load(56))
+        def edge = load(v)
+        while edge != 0
+            checkGrowth(load(edge+1),goal,max(wrapped,load(edge+2)))
+            edge = load(edge)
+        end
+    end
+end

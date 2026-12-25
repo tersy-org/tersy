@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+use strings: slice
+
+fn errorText(n:int) -> str
+    fail "error-" + to_str(n)
+end
+
+fn workers(n:int)
+    parallel
+        fixed first = try errorText(n)
+        fixed second = try errorText(n+1)
+    end
+end
+
+fn hasText(s:str?) -> bool
+    return s != empty and s.len() > 0
+end
+
+fn main()
+    fixed table = Map[str,str]()
+    if true
+        fixed key = "name-" + to_str(42)
+        table[key] = "value-" + to_str(42)
+    end
+    fixed text = table["name-42"]
+    table.remove("name-" + to_str(42))
+    print(text)
+    print(hasText(text))
+    print(hasText(empty))
+    def i = 0
+    while i < 10
+        parallel
+            fixed a = "a" + to_str(i)
+            fixed b = "b" + to_str(i)
+        end
+        fixed first = try slice(a+b,0,len(a))
+        if a != first
+            fail "wrong slice"
+        end
+        fixed fallback = errorText(i) else ("fallback" + to_str(i))
+        if len(fallback) != 9
+            fail "wrong fallback"
+        end
+        workers(i) else err
+            if err != "error-" + to_str(i)
+                fail "wrong worker error"
+            end
+        end
+        i = i+1
+    end
+    print(i)
+end

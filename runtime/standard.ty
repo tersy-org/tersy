@@ -1,0 +1,355 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Immutable string payload: length (including newline), then bytes.
+# Dynamic payloads have a size-class pointer and count in the two words
+# immediately before the length. Literal data stays read-only.
+fn scratch() -> int
+    unsafe
+        return workspace()
+    end
+end
+
+fn length(s: str) -> int
+    unsafe
+        return word(address(s))-1
+    end
+end
+
+fn same(p:int,src:int,n:int) -> bool
+    unsafe
+        if word(p) != n+1
+            return false
+        end
+        def i = 0
+        while i < n
+            if byteAt(p+8+i) != byteAt(src+i)
+                return false
+            end
+            i = i+1
+        end
+        return true
+    end
+end
+
+fn stringEqual(a:str,b:str) -> bool
+    unsafe
+        if address(a) == address(b)
+            return true
+        end
+        return same(address(a),address(b)+8,length(b))
+    end
+end
+
+fn stringDifferent(a:str,b:str) -> bool
+    return stringEqual(a,b) == false
+end
+
+fn pages(n:int) -> int
+    unsafe
+        if n <= 0
+            abort("allocation size overflow")
+        end
+        fixed p = region(n)
+        if p <= 0
+            abort("out of memory")
+        end
+        if p > 9223372036854775807-n
+            abort("allocation address overflow")
+        end
+        return p
+    end
+end
+
+fn dynamicText(p:int) -> bool
+    unsafe
+        if p == 0
+            return false
+        end
+        if p < literals()
+            return true
+        end
+        return p >= boundary()
+    end
+end
+
+fn textPin(p:int)
+    unsafe
+        if dynamicText(p)
+            putWord(p-8,word(p-8)+1)
+        end
+    end
+end
+
+fn textDrop(p:int)
+    unsafe
+        if dynamicText(p)
+            fixed left = word(p-8)-1
+            if left < 0
+                abort("string reference underflow")
+            end
+            putWord(p-8,left)
+            if left == 0
+                fixed bin = word(p-16)
+                putWord(p,word(bin))
+                putWord(bin,p)
+                save(9,load(9)-1)
+            end
+        end
+    end
+end
+
+# All string sizes include room for two allocator words, a length and
+# the trailing newline. Check before adding or doubling signed values.
+fn textSize(a:int,b:int) -> int
+    if a < 0
+        abort("string size overflow")
+    end
+    if b < 0
+        abort("string size overflow")
+    end
+    if a > 9223372036854775782-b
+        abort("string size overflow")
+    end
+    return a+b
+end
+
+# Recycle by size class. Each bin stores a free list, cursor and limit.
+fn allocateText(n:int) -> int
+    unsafe
+        fixed required = textSize(n,0)+25
+        if load(6) == 0
+            fixed table = pages(4096)
+            def i = 0
+            while i < 4096
+                putWord(table+i,0)
+                i = i+8
+            end
+            save(6,table)
+        end
+        def bin = load(6)
+        def size = 32
+        while size < required
+            if size > 4611686018427387903
+                abort("string allocation size overflow")
+            end
+            bin = bin+24
+            size = size*2
+        end
+        def dest = word(bin)
+        if dest != 0
+            putWord(bin,word(dest))
+        else
+            if word(bin+8) == word(bin+16)
+                fixed bytes = max(size,65536)
+                fixed start = pages(bytes)
+                putWord(bin+8,start)
+                putWord(bin+16,start+bytes)
+            end
+            dest = word(bin+8)+16
+            putWord(bin+8,word(bin+8)+size)
+            putWord(dest-16,bin)
+        end
+        save(9,load(9)+1)
+        putWord(dest-8,1)
+        return dest
+    end
+end
+
+fn textCapacity(p:int) -> int
+    unsafe
+        def bin = word(p-16)
+        def size = 32
+        while bin > load(6)
+            size = size*2
+            bin = bin-24
+        end
+        return size-25
+    end
+end
+
+# Publish a fully initialized payload only after all copies finish.
+fn completeText(dest:int,n:int) -> str
+    unsafe
+        putWord(dest,n+1)
+        poke(dest+8+n,10)
+        return stringAt(dest)
+    end
+end
+
+fn newText(src:int,n:int) -> str
+    unsafe
+        fixed dest = allocateText(n)
+        transfer(dest+8,src,n)
+        return completeText(dest,n)
+    end
+end
+
+fn join(a:str,b:str) -> str
+    unsafe
+        fixed left = length(a)
+        fixed right = length(b)
+        fixed n = textSize(left,right)
+        fixed dest = allocateText(n)
+        transfer(dest+8,address(a)+8,left)
+        transfer(dest+8+left,address(b)+8,right)
+        return completeText(dest,n)
+    end
+end
+
+fn slice(s:str,start:int,stop:int) -> str
+    unsafe
+        if start < 0
+            fail "negative slice index"
+        end
+        if stop < start
+            fail "invalid slice"
+        end
+        if stop > length(s)
+            fail "slice out of bounds"
+        end
+        return newText(address(s)+8+start,stop-start)
+    end
+end
+
+fn decimal(n:int) -> str
+    unsafe
+        def p = scratch()+32
+        def v = n
+        if v > 0
+            v = -v
+        end
+        if v == 0
+            return "0"
+        end
+        while v != 0
+            p = p-1
+            poke(p,48-v%10)
+            v = v/10
+        end
+        if n < 0
+            p = p-1
+            poke(p,45)
+        end
+        return newText(p,scratch()+32-p)
+    end
+end
+
+fn boolean(b:bool) -> str
+    if b
+        return "true"
+    end
+    return "false"
+end
+
+fn space(c:int) -> bool
+    if c == 32
+        return true
+    end
+    if c < 9
+        return false
+    end
+    return c <= 13
+end
+
+fn parseInt(s:str) -> int
+    unsafe
+        def p = address(s)+8
+        def stop = p+length(s)
+        while p < stop
+            if space(byteAt(p)) == false
+                return try digits(p,stop)
+            end
+            p = p+1
+        end
+        fail "expected an integer"
+    end
+end
+
+fn digits(start:int,last:int) -> int
+    unsafe
+        def p = start
+        def stop = last
+        while space(byteAt(stop-1))
+            stop = stop-1
+        end
+        fixed negative = byteAt(p) == 45
+        def final = 7
+        if negative
+            final = 8
+            p = p+1
+        else
+            if byteAt(p) == 43
+                p = p+1
+            end
+        end
+        if p == stop
+            fail "expected digits"
+        end
+        def n = 0
+        while p < stop
+            fixed d = byteAt(p)-48
+            if d < 0
+                fail "invalid integer"
+            end
+            if d > 9
+                fail "invalid integer"
+            end
+            if n < -922337203685477580
+                fail "integer out of range"
+            end
+            if n == -922337203685477580
+                if d > final
+                    fail "integer out of range"
+                end
+            end
+            n = n*10-d
+            p = p+1
+        end
+        if negative
+            return n
+        end
+        return -n
+    end
+end
+
+fn square(n:int) -> int
+    return n*n
+end
+
+fn abs(n:int) -> int
+    if n < 0
+        return -n
+    end
+    return n
+end
+
+fn min(a:int,b:int) -> int
+    if a < b
+        return a
+    end
+    return b
+end
+
+fn max(a:int,b:int) -> int
+    if a > b
+        return a
+    end
+    return b
+end
+
+fn sqrt(n:int) -> int
+    if n < 0
+        fail "negative square root"
+    end
+    def lo = 0
+    def hi = 3037000500
+    while hi-lo > 1
+        fixed mid = (lo+hi)/2
+        if mid*mid > n
+            hi = mid
+        else
+            lo = mid
+        end
+    end
+    return lo
+end

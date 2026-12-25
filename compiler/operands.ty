@@ -1,0 +1,349 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# A single integer operand needs no temporary stack slot. Leave calls,
+# postfix operations and tighter-binding expressions to the normal parser.
+fn simpleOperand(op:str,level:int) -> int
+    unsafe
+        fixed pos = load(10)
+        fixed s = textAt(pos)
+        fixed next = textAt(pos+2)
+        if next == "(" or next == "[" or next == "." or precedence(next) > level
+            return 0
+        end
+        def result = 0
+        if number(atByte(s,0))
+            if length(s) > 10
+                return 0
+            end
+            fixed v = integerToken(s)
+            if v > 2147483647
+                return 0
+            end
+            result = immediateOperand(op,v)
+        else if not arm() and letter(atByte(s,0))
+            fixed p = local(s)
+            if p != 0 and load(p+1) == 1 and frameOffset(p) >= -2147483648
+                checkLocal(p)
+                result = localOperand(op,p)
+            end
+        end
+        if result != 0
+            save(10,pos+2)
+            resultFacts(0,0,0)
+            save(35,0)
+        end
+        return result
+    end
+end
+
+fn localOperand(op:str,p:int) -> int
+    if op == "/" or op == "%"
+        return 0
+    end
+    if op == "+"
+        hex("480385")
+    else if op == "-"
+        hex("482b85")
+    else if op == "*"
+        hex("480faf85")
+    else
+        hex("483b85")
+        slot(p)
+        return comparisonResult(op)
+    end
+    slot(p)
+    checked()
+    return 1
+end
+
+fn immediateOperand(op:str,v:int) -> int
+    if v == 0 and (op == "+" or op == "-")
+        return 1
+    end
+    if v == 1 and (op == "*" or op == "/")
+        return 1
+    end
+    if v == 0 and op == "*" or v == 1 and op == "%"
+        constant(0)
+        return 1
+    end
+    if arm()
+        # ADDS/SUBS x0,x0,#imm12 set the flags used by checked().
+        if v < 4096 and (op == "+" or op == "-")
+            if op == "+"
+                small(2969567232+v*1024)
+            else
+                small(4043309056+v*1024)
+            end
+            checked()
+            return 1
+        end
+        return 0
+    end
+    if op == "/" or op == "%"
+        if v == 0
+            return 0
+        end
+        positiveDivision(v,op == "%")
+        return 1
+    end
+    if v < 128
+        if op == "+"
+            hex("4883c0")
+        else if op == "-"
+            hex("4883e8")
+        else if op == "*"
+            hex("486bc0")
+        else
+            hex("4883f8")
+        end
+        emit(v)
+    else
+        if op == "+"
+            hex("4805")
+        else if op == "-"
+            hex("482d")
+        else if op == "*"
+            hex("4869c0")
+        else
+            hex("483d")
+        end
+        small(v)
+    end
+    if priority(op) == 1
+        return comparisonResult(op)
+    end
+    checked()
+    return 1
+end
+
+# For a positive power of two, bias negative dividends by divisor-1
+# before shifting so the quotient rounds toward zero. Subtract the same
+# bias from the masked result to give the remainder the dividend's sign.
+fn positiveDivision(v:int,remainder:bool)
+    def n = v
+    def shift = 0
+    while n%2 == 0
+        n = n/2
+        shift = shift+1
+    end
+    if n == 1
+        hex("489981e2")
+        small(v-1)
+        hex("4801d0")
+        if remainder
+            emit(37)
+            small(v-1)
+            hex("4829d0")
+        else
+            hex("48c1f8")
+            emit(shift)
+        end
+    else
+        emit(185)
+        small(v)
+        hex("489948f7f9")
+        if remainder
+            hex("4889d0")
+        end
+    end
+end
+
+# Only an entire span consisting of one integer load can be replaced.
+# Such a load has no calls, branches, cleanup, stack effect or relocations.
+# Parentheses emit no instructions, so the same test works at every depth.
+fn integerLoad(v:int)
+    unsafe
+        save(47,pc())
+        constant(v)
+        save(48,pc())
+        save(49,v)
+    end
+end
+
+fn singleInteger(start:int) -> bool
+    unsafe
+        return load(47) == start and load(48) == pc()
+    end
+end
+
+# Pop the speculative temporary and restore the old high-water mark.
+# The discarded code was just a push and one literal, with no relocations.
+fn undoPush(start:int,peak:int)
+    unsafe
+        if linuxTarget()
+            adjustTemps(-16)
+            save(load(96)+2,peak)
+        end
+        save(20,start)
+        save(47,0)
+    end
+end
+
+fn foldPair(start:int,left:int,op:str,peak:int) -> bool
+    unsafe
+        # A trap must occur only if execution reaches this expression.
+        fixed value = foldArithmetic(op,left,load(49)) else err
+            return false
+        end
+        undoPush(start,peak)
+        integerLoad(value)
+        return true
+    end
+end
+
+# A parenthesized or folded RHS may now fit an immediate.
+fn replaceOperand(beforePush:int,peak:int,op:str) -> int
+    unsafe
+        fixed v = load(49)
+        if arm() or v < 0 or v > 2147483647
+            return 0
+        end
+        if v == 0 and (op == "/" or op == "%")
+            return 0
+        end
+        undoPush(beforePush,peak)
+        resultFacts(0,0,0)
+        save(35,0)
+        return immediateOperand(op,v)
+    end
+end
+
+# The trusted memory primitives are leaf instructions. The caller has
+# checked the signature and holds the last argument in the result register.
+# Never identify an application function as a primitive by its name alone.
+fn inlinePrimitive(s:str,start:int) -> bool
+    unsafe
+        if s == "address" or s == "stringAt"
+            return true
+        end
+        if arm()
+            return false
+        end
+        if s == "word"
+            hex("488b00")
+        else if s == "byteAt"
+            hex("0fb600")
+        else if s == "putWord"
+            argument(0)
+            hex("488907")
+        else if s == "poke"
+            argument(0)
+            hex("8807")
+        else if s == "load" and linuxTarget()
+            if singleInteger(start) and load(49) >= 0 and load(49) < 100
+                save(20,start)
+                hex("488b0425")
+                small(3145728+load(49)*8)
+            else
+                hex("488b04c500003000")
+            end
+        else if s == "save" and linuxTarget()
+            argument(0)
+            hex("488904fd00003000")
+        else
+            return false
+        end
+        return true
+    end
+end
+
+# Mutable integer locals have no aliases or cleanup. A complete statement
+# of the form x = x +/- literal can update its stack slot directly.
+fn updateInteger(p:int) -> bool
+    unsafe
+        fixed pos = load(10)
+        if arm() or load(pos) != load(p) or textAt(pos+6) != ";"
+            return false
+        end
+        fixed op = textAt(pos+2)
+        if op != "+" and op != "-"
+            return false
+        end
+        fixed s = textAt(pos+4)
+        if not number(atByte(s,0)) or length(s) > 10 or frameOffset(p) < -2147483648
+            return false
+        end
+        fixed v = integerToken(s)
+        if v > 2147483647
+            return false
+        end
+        save(10,pos+6)
+        if v == 0
+            return true
+        end
+        if v < 128
+            hex("4883")
+        else
+            hex("4881")
+        end
+        if op == "+"
+            emit(133)
+        else
+            emit(173)
+        end
+        slot(p)
+        if v < 128
+            emit(v)
+        else
+            small(v)
+        end
+        checked()
+        return true
+    end
+end
+
+# Recognize only a complete, single-return integer function. The signature
+# pass has already established the parameter types. Arguments have run once
+# in source order, with the last result still in the accumulator.
+fn inlineScalar(f:int) -> bool
+    unsafe
+        if load(42) == 0 or load(f+2) != 1 or load(f+5) != 0
+            return false
+        end
+        fixed signature = load(f+3)
+        if signature != 1 and signature != 11
+            return false
+        end
+        fixed headerStart = load(f+4)
+        if headerStart < load(14)
+            return false
+        end
+        # fn name ( x : int [, y : int] ) -> int NEWLINE
+        fixed first = textAt(headerStart+6)
+        def body = headerStart+20
+        if signature == 11
+            body = body+8
+        end
+        if textAt(body) != "return" or textAt(body+2) != first
+            return false
+        end
+        fixed op = textAt(body+4)
+        if op == ";" and textAt(body+6) == "end"
+            return signature == 1
+        end
+        if priority(op) < 2 or textAt(body+8) != ";" or textAt(body+10) != "end"
+            return false
+        end
+        fixed rhs = textAt(body+6)
+        if signature == 11
+            if rhs != textAt(headerStart+14)
+                return false
+            end
+            binary(op,1)
+            return true
+        end
+        if rhs == first and op == "*" and not arm()
+            hex("480fafc0")
+            checked()
+            return true
+        end
+        if number(atByte(rhs,0)) and length(rhs) <= 10
+            fixed v = integerToken(rhs)
+            if v <= 2147483647
+                return immediateOperand(op,v) != 0
+            end
+        end
+        return false
+    end
+end

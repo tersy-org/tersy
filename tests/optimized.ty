@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fixed factor = 19
+
+fn mark(n:int) -> int
+    print(n)
+    return n
+end
+
+fn digits(a:int,b:int,c:int,d:int,e:int,f:int) -> int
+    return a*100000+b*10000+c*1000+d*100+e*10+f
+end
+
+fn guarded(n:int) -> str
+    fixed data = ["v"+to_str(n)]
+    if n < 0
+        return data[0]
+    else if n == 0
+        fail "zero"
+    else
+        return "ok"+data[0]
+    end
+end
+
+fn main()
+    print((factor+2)*(3+4*5)-(-17%8))
+    print(digits(mark(1),2,3,4,5,mark(6)))
+    print(mark(7)*0)
+    print(mark(8)%1)
+    fixed n = try parse_int("123")
+    print(n+2*3)
+    print((n+2)*3)
+    print(1+n*2)
+    if n > 122 and (n == 123 or 1/0 == 0)
+        print(n)
+    end
+    if n != 123 or (n < 123 and n == 0)
+        fail "unexpected branch"
+    end
+    if false and 9223372036854775807+1 == 0
+        fail "eager overflow"
+    end
+    print(try guarded(-1))
+    print(guarded(0) else "fallback")
+    print(try guarded(1))
+end

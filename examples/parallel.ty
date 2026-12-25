@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn number(path: str) -> int
+    fixed text = try read_file(path)
+    return try parse_int(text)
+end
+
+fn main()
+    fixed files = args()
+    if files.len() != 2
+        print("Pass two files containing integers")
+        return
+    end
+
+    parallel
+        fixed a = try number(files[0])
+        fixed b = try number(files[1])
+    end
+    print("sum: {a+b}")
+
+    for n in [a, b] parallel
+        print("square of {n}: {n*n}")
+    end
+    print("done")
+end

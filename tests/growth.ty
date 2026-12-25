@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Node
+    value: int
+    next: Node?
+end
+
+fn removeAt(items:List[Node], index:int) -> int
+    fixed picked = take(items[index])
+    return picked.value
+end
+
+fn main()
+    fixed count = try parse_int(args()[0])
+    fixed items = List[Node]()
+    fixed head = Node(0)
+    def tail = head
+    def i = 0
+    while i < count
+        fixed fresh = Node(0)
+        fresh.value = i+1
+        tail.next = fresh
+        items.add(Node(i))
+        tail = fresh
+        i = i+1
+    end
+    print(tail.value)
+    print(removeAt(items,count/2))
+    print(items.len())
+    fixed selected = Map[str,Node]()
+    selected["last"] = take(items[items.len()-1])
+    fixed last = take(selected["last"])
+    print(last.value)
+    print(selected.len())
+    for item in items
+        items.remove(item)
+        if item != empty
+            fail "iteration kept a dead item"
+        end
+    end
+    print(items.len())
+end

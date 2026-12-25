@@ -1,0 +1,640 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Private runtime. Block locations are absolute word addresses in OS regions.
+# Globals: next block, free head, live nodes, cell serial, live blocks, heap lock, string bins, string lock, page end, live strings.
+# Node: identity, local ticket, home owner, home cell, head, tail, pending,
+#       clone, clone queue next. Cell: text key flag, key, value, flag, next, serial.
+# Word 11 retains the generation across block reuse, even as a cell.
+
+fn hget(i:int) -> int
+    unsafe
+        return word(i*8)
+    end
+end
+
+fn hset(i:int,v:int)
+    unsafe
+        putWord(i*8,v)
+    end
+end
+
+fn block() -> int
+    unsafe
+        def p = load(1)
+        if p == 0
+            p = load(0)
+            if p+12 > load(8)
+                p = pages(1048576)/8
+                if p+131072 >= 35184372088832
+                    abort("object address out of range")
+                end
+                save(8,p+131072)
+            end
+            save(0,p+12)
+            hset(p,0)
+            hset(p+11,0)
+        else
+            save(1,hget(p+1))
+        end
+        save(4,load(4)+1)
+        return p
+    end
+end
+
+fn recycle(p: int)
+    unsafe
+        save(4,load(4)-1)
+        hset(p,0)
+        # Retire exhausted generations permanently. Handles have 18 generation bits.
+        if hget(p+11) == 262143
+            return
+        end
+        hset(p+1,load(1))
+        save(1,p)
+    end
+end
+
+# Negative handles name local ownership tickets. Looks use the positive
+# generation-checked identity, so a later take cannot revive an old ticket.
+fn identityOf(h:int) -> int
+    if h < 0
+        return hget(2-h)
+    end
+    return h
+end
+
+fn node(value: int) -> int
+    fixed h = identityOf(value)
+    if h == 0
+        return 0
+    end
+    fixed p = h % 35184372088832
+    if hget(p) == h
+        return p
+    end
+    return 0
+end
+
+fn require(h: int) -> int
+    fixed p = node(h)
+    if p == 0
+        abort("object was destroyed before access")
+    end
+    return p
+end
+
+fn newNode() -> int
+    unsafe
+        fixed p = block()
+        fixed gen = hget(p+11)+1
+        hset(p+11,gen)
+        fixed h = gen*35184372088832+p
+        hset(p,h)
+        hset(p+1,0)
+        def i = 2
+        while i <= 10
+            hset(p+i,0)
+            i = i+1
+        end
+        save(2,load(2)+1)
+        return h
+    end
+end
+
+fn live(h:int) -> int
+    if node(h) == 0
+        return 0
+    end
+    return identityOf(h)
+end
+
+fn ticket(h:int) -> int
+    fixed t = block()
+    hset(t+1,1)
+    hset(t+2,h)
+    hset(require(h)+1,-t)
+    return -t
+end
+
+fn make() -> int
+    return ticket(newNode())
+end
+
+fn pin(h:int)
+    if h < 0
+        hset(1-h,hget(1-h)+1)
+    else
+        fixed p = node(h)
+        if p != 0
+            if hget(p+10) != 0
+                hset(p+10,hget(p+10)+1)
+            end
+        end
+    end
+end
+
+# Detach only the exact home cell. Chain children ready for reclamation.
+fn detach(c: int, pending: int) -> int
+    if hget(c+3) == 4
+        textDrop(hget(c+2))
+    end
+    if isEdge(hget(c+3))
+        fixed child = node(hget(c+2))
+        if child != 0
+            if hget(child+3) == c
+                hset(child+2,0)
+                hset(child+3,0)
+                if hget(child+10) > 0
+                    hset(child+10,hget(child+10)-1)
+                end
+                if hget(child+10) == 0
+                    hset(child+6,pending)
+                    return child
+                end
+            end
+        end
+    end
+    return pending
+end
+
+fn collect(first: int)
+    unsafe
+        def pending = first
+        while pending != 0
+            fixed p = pending
+            pending = hget(p+6)
+            hset(p,0)
+            if hget(p+5) == 1
+                textDrop(hget(p+9))
+            end
+            def c = hget(p+4)
+            while c != 0
+                pending = detach(c,pending)
+                fixed following = hget(c+4)
+                freeCell(c)
+                c = following
+            end
+            recycle(p)
+            save(2,load(2)-1)
+        end
+    end
+end
+
+fn drop(h:int)
+    if h < 0
+        fixed t = -h
+        hset(t+1,hget(t+1)-1)
+        if hget(t+1) == 0
+            fixed p = node(h)
+            if p != 0
+                if hget(p+1) == h
+                    collect(p)
+                end
+            end
+            recycle(t)
+        end
+    else
+        fixed p = node(h)
+        if p != 0
+            if hget(p+10) != 0
+                hset(p+10,hget(p+10)-1)
+                if hget(p+10) == 0
+                    collect(p)
+                end
+            end
+        end
+    end
+end
+
+fn finish(err:int)
+    unsafe
+        if err == 0
+            if load(9) != 0
+                abort("string leak at exit")
+            end
+        end
+        if load(2) != 0
+            abort("object leak at exit")
+        end
+        if load(4) != 0
+            abort("storage leak at exit")
+        end
+    end
+end
+
+fn appendCell(p: int, key: int) -> int
+    unsafe
+        fixed c = block()
+        hset(c+1,key)
+        hset(c+2,0)
+        hset(c+3,0)
+        hset(c+4,0)
+        save(3,load(3)+1)
+        hset(c+5,load(3))
+        fixed tail = hget(p+5)
+        if tail == 0
+            hset(p+4,c)
+        else
+            hset(tail+4,c)
+        end
+        hset(p+5,c)
+        return c
+    end
+end
+
+fn isEdge(flag:int) -> bool
+    if flag == 4
+        return false
+    end
+    return flag != 0
+end
+
+fn freeCell(c:int)
+    if hget(c) == 1
+        textDrop(hget(c+1))
+    end
+    recycle(c)
+end
+
+fn visible(c: int) -> bool
+    if hget(c+2) == 0
+        return true
+    end
+    if isEdge(hget(c+3)) == false
+        return true
+    end
+    return node(hget(c+2)) != 0
+end
+
+fn unlink(p: int, prev: int, c: int)
+    hset(prev+4,hget(c+4))
+    if hget(p+5) == c
+        if prev == p
+            hset(p+5,0)
+        else
+            hset(p+5,prev)
+        end
+    end
+    collect(detach(c,0))
+    freeCell(c)
+end
+
+# Modes: field, list index, map key, list value, iteration serial.
+fn find(p: int, k: int, mode: int) -> int
+    unsafe
+        def prev = p
+        def c = hget(p+4)
+        def index = 0
+        while c != 0
+            fixed following = hget(c+4)
+            if mode == 0
+                if hget(c+1) == k
+                    return c
+                end
+                prev = c
+            else
+                if visible(c)
+                    def test = hget(c+1)
+                    if mode == 1
+                        test = index
+                    end
+                    if mode == 2
+                        if hget(c) == 1
+                            if stringEqual(stringAt(test),stringAt(k))
+                                return c
+                            end
+                        end
+                    end
+                    if mode == 3
+                        test = hget(c+2)
+                        if hget(c+3) == 4
+                            if stringEqual(stringAt(test),stringAt(k))
+                                return c
+                            end
+                        end
+                        if hget(c+3) == 3
+                            if equalBox(test,k)
+                                return c
+                            end
+                        end
+                    end
+                    if mode == 4
+                        test = hget(c+5)
+                    end
+                    if test == k
+                        return c
+                    end
+                    index = index+1
+                    prev = c
+                else
+                    unlink(p,prev,c)
+                end
+            end
+            c = following
+        end
+        return 0
+    end
+end
+
+fn get(h: int, k: int, mode: int) -> int
+    fixed c = find(require(h),k,mode)
+    if c == 0
+        abort("index out of bounds or missing key")
+    end
+    if visible(c) == false
+        if hget(c+3) == 2
+            abort("required field expired")
+        end
+        return 0
+    end
+    fixed v = hget(c+2)
+    if hget(c+3) == 4
+        textPin(v)
+    end
+    if hget(c+3) == 3
+        pin(v)
+    end
+    return v
+end
+
+fn extract(h:int,k:int,mode:int) -> int
+    fixed p = require(h)
+    fixed c = find(p,k,mode)
+    if c == 0
+        abort("index out of bounds or missing key")
+    end
+    fixed v = hget(c+2)
+    fixed child = require(v)
+    if hget(child+3) != c
+        abort("take requires an owning place")
+    end
+    hset(child+2,0)
+    hset(child+3,0)
+    hset(c+2,0)
+    if mode != 0
+        def prev = p
+        while hget(prev+4) != c
+            prev = hget(prev+4)
+        end
+        unlink(p,prev,c)
+    end
+    return ticket(v)
+end
+
+# The compiler proves that an owning edge is safe before emitting the call.
+fn install(p: int,c: int,value: int,flag: int)
+    def v = value
+    def child = 0
+    if flag != 0
+        v = live(value)
+        if v != 0
+            fixed target = require(v)
+            if value < 0
+                if hget(target+1) == value
+                    child = target
+                end
+            end
+            if flag == 3
+                child = target
+            end
+        end
+    end
+    if hget(c+2) == v
+        if hget(c+3) == flag
+            if child == 0
+                return
+            end
+        end
+    end
+    collect(detach(c,0))
+    hset(c+2,v)
+    hset(c+3,flag)
+    if child != 0
+        hset(child+1,0)
+        hset(child+2,hget(p))
+        hset(child+3,c)
+    end
+end
+
+fn put(h: int,k: int,v: int,flag: int,code: int)
+    fixed mode = code%8
+    fixed p = require(h)
+    def c = find(p,k,mode)
+    if c == 0
+        if mode == 1
+            abort("index out of bounds")
+        end
+        c = appendCell(p,k)
+        if code == 10
+            textPin(k)
+            hset(c,1)
+        end
+    end
+    writeCell(p,c,v,flag)
+end
+
+fn writeCell(p:int,c:int,v:int,flag:int)
+    if flag == 4
+        textPin(v)
+        collect(detach(c,0))
+        hset(c+2,v)
+        hset(c+3,4)
+        return
+    end
+    if flag == 3
+        if v != 0
+            def cloned = 0
+            if hget(require(v)+5) == 1
+                cloned = textBox(unbox(v))
+            else
+                cloned = box(unbox(v))
+            end
+            install(p,c,cloned,flag)
+            return
+        end
+    end
+    install(p,c,v,flag)
+end
+
+fn add(h: int,v: int,flag: int)
+    fixed p = require(h)
+    writeCell(p,appendCell(p,0),v,flag)
+end
+
+fn has(h: int,k: int,mode: int) -> bool
+    if mode == 1
+        return find(require(h),k,3) != 0
+    end
+    return find(require(h),k,2) != 0
+end
+
+fn remove(h: int,k: int,mode: int)
+    fixed p = require(h)
+    def target = 0
+    if mode == 1
+        target = find(p,k,3)
+    else
+        target = find(p,k,2)
+    end
+    if target != 0
+        def prev = p
+        while hget(prev+4) != target
+            prev = hget(prev+4)
+        end
+        unlink(p,prev,target)
+    end
+end
+
+fn len(h: int) -> int
+    fixed p = require(h)
+    def prev = p
+    def c = hget(p+4)
+    def n = 0
+    while c != 0
+        fixed following = hget(c+4)
+        if visible(c)
+            n = n+1
+            prev = c
+        else
+            unlink(p,prev,c)
+        end
+        c = following
+    end
+    return n
+end
+
+fn limit() -> int
+    unsafe
+        return load(3)
+    end
+end
+
+fn next(h: int,after: int,last: int) -> int
+    def c = hget(require(h)+4)
+    while c != 0
+        fixed serial = hget(c+5)
+        if serial > last
+            return 0
+        end
+        if serial > after
+            if visible(c)
+                return serial
+            end
+        end
+        c = hget(c+4)
+    end
+    return 0
+end
+
+# Breadth-first clone. Keep the correspondence until all links are fixed.
+fn copy(h: int) -> int
+    fixed first = require(h)
+    fixed result = newNode()
+    hset(first+7,result)
+    def tail = first
+    def p = first
+    while p != 0
+        def c = hget(p+4)
+        while c != 0
+            if isEdge(hget(c+3))
+                fixed child = node(hget(c+2))
+                if child != 0
+                    if hget(child+3) == c
+                        hset(child+7,newNode())
+                        hset(tail+8,child)
+                        tail = child
+                    end
+                end
+            end
+            c = hget(c+4)
+        end
+        p = hget(p+8)
+    end
+    p = first
+    while p != 0
+        fixed dest = require(hget(p+7))
+        hset(dest+9,hget(p+9))
+        if hget(p+10) > 0
+            hset(dest+10,1)
+            if hget(p+5) == 1
+                hset(dest+5,1)
+                textPin(hget(p+9))
+            end
+        end
+        def c = hget(p+4)
+        while c != 0
+            fixed d = appendCell(dest,hget(c+1))
+            if hget(c) == 1
+                hset(d,1)
+                textPin(hget(c+1))
+            end
+            fixed flag = hget(c+3)
+            if flag == 4
+                textPin(hget(c+2))
+            end
+            hset(d+3,flag)
+            def value = hget(c+2)
+            if isEdge(flag)
+                fixed child = node(value)
+                if child != 0
+                    if hget(child+7) != 0
+                        value = hget(child+7)
+                        if hget(child+3) == c
+                            fixed clone = require(value)
+                            hset(clone+2,hget(dest))
+                            hset(clone+3,d)
+                        end
+                    end
+                end
+            end
+            hset(d+2,value)
+            c = hget(c+4)
+        end
+        p = hget(p+8)
+    end
+    p = first
+    while p != 0
+        fixed following = hget(p+8)
+        hset(p+7,0)
+        hset(p+8,0)
+        p = following
+    end
+    return ticket(result)
+end
+
+fn box(v: int) -> int
+    fixed h = newNode()
+    hset(require(h)+10,1)
+    hset(require(h)+9,v)
+    return h
+end
+
+fn textBox(v:int) -> int
+    fixed h = box(v)
+    hset(require(h)+5,1)
+    textPin(v)
+    return h
+end
+
+fn unbox(h: int) -> int
+    return hget(require(h)+9)
+end
+
+fn equalBox(a: int,b: int) -> bool
+    unsafe
+        if a == 0
+            return b == 0
+        end
+        if b == 0
+            return false
+        end
+        if hget(require(a)+5) == 1
+            return stringEqual(stringAt(unbox(a)),stringAt(unbox(b)))
+        end
+        return unbox(a) == unbox(b)
+    end
+end
+
+fn differentBox(a: int,b: int) -> bool
+    return equalBox(a,b) == false
+end

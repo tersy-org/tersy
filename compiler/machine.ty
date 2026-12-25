@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn startFrame() -> int
+    if arm()
+        armPush()
+        small(0)
+        small(0)
+        # sub x15, sp, x15 followed by cmp x15, x24
+        small(3506438144-98566144+15*65536+24576+31*32+15)
+        small(3944219135)
+        armWhen(2,73)
+        fixed p = pc()
+        small(0)
+        small(0)
+        return p
+    end
+    if linuxTarget()
+        return segmentFrame()
+    end
+    # Compare the prospective stack pointer against this thread's limit.
+    hex("4c8d9c24")
+    small(0)
+    hex("4939db")
+    trapBranch(2,73)
+    if windows()
+        # Large frames must touch each stack guard page on Windows.
+        hex("554889e5b8")
+        fixed size = pc()
+        small(0)
+        fixed probe = pc()
+        hex("3d00100000")
+        fixed tail = jump("0f82")
+        hex("4881ec00100000f60424002d00100000")
+        back(probe)
+        resolve(tail)
+        hex("4829c4")
+        return size
+    end
+    hex("554889e54881ec")
+    fixed p = pc()
+    small(0)
+    return p
+end
+
+fn finishFrame(frame:int)
+    unsafe
+        fixed n = (load(19)+1)/2*16
+        if linuxTarget()
+            finishSegment(frame,n)
+            return
+        end
+        if arm()
+            patch(frame-24,3531603983+(n+16384)%65536*32,4)
+            patch(frame-20,4068474895+2097152+(n+16384)/65536*32,4)
+            patch(frame,3510633471+n/4096*1024,4)
+            patch(frame+4,3506439167+n%4096*1024,4)
+        else
+            def before = 20
+            if windows()
+                before = 18
+            end
+            patch(frame-before,-n-16384,4)
+            patch(frame,n,4)
+        end
+    end
+end
+
+fn back(start:int)
+    unsafe
+        if arm()
+            armBranch(pc(),start,false)
+            save(20,pc()+4)
+        else
+            if linuxTarget() and pc()-start > 2147483643
+                hex("49bb")
+                wide(4194304+start)
+                hex("41ffe3")
+            else
+                emit(233)
+                small(start-pc()-4)
+            end
+        end
+    end
+end
+
+fn literalRef(label:int)
+    if arm()
+        armRef(label,0)
+    else
+        if linuxTarget()
+            hex("48b8")
+            relocation(label,true)
+        else
+            hex("488d05")
+            relative(label)
+        end
+    end
+end
+
+fn argValue(r:int)
+    if arm()
+        armMove(r,0)
+    else
+        if r == 0
+            hex("4889c7")
+        end
+        if r == 1
+            hex("4889c6")
+        end
+        if r == 2
+            hex("4889c2")
+        end
+        if r == 3
+            hex("4889c1")
+        end
+        if r == 4
+            hex("4989c0")
+        end
+        if r == 5
+            hex("4989c1")
+        end
+    end
+end
+
+fn argNumber(r:int,v:int)
+    if arm()
+        armImm(r,v)
+    else
+        if r == 2
+            emit(186)
+        end
+        if r == 3
+            emit(185)
+        end
+        if r == 4
+            hex("41b8")
+        end
+        small(v)
+    end
+end
+
+fn argLocal(r:int,p:int)
+    if arm()
+        armMem(false,r,29,frameOffset(p))
+    else
+        if r == 0
+            hex("488bbd")
+        end
+        if r == 1
+            hex("488bb5")
+        end
+        if r == 2
+            hex("488b95")
+        end
+        if r == 3
+            hex("488b8d")
+        end
+        slot(p)
+    end
+end
+
+fn frameOffset(p:int) -> int
+    return -8*((p-9000000)/3+1)
+end
+
+fn popValue()
+    if arm()
+        armPop(0)
+    else
+        adjustTemps(-16)
+        hex("584883c408")
+    end
+end
+
+fn testValue()
+    if arm()
+        armCmp(0)
+    else
+        hex("4885c0")
+    end
+end
+
+fn compareValue(v:int)
+    if arm()
+        armImm(9,v)
+        small(3943235615)
+    else
+        if v > 2147483647
+            hex("49bb")
+            wide(v)
+            hex("4c39d8")
+        else
+            hex("483d")
+            small(v)
+        end
+    end
+end
+
+fn testError()
+    if arm()
+        armCmp(1)
+    else
+        hex("4885d2")
+    end
+end
+
+fn setError()
+    if arm()
+        armMove(1,0)
+        armImm(0,0)
+    else
+        hex("4889c231c0")
+    end
+end
+
+fn takeError()
+    if arm()
+        armMove(0,1)
+    else
+        hex("4889d0")
+    end
+end
+
+fn failureReturn()
+    if arm()
+        armReturn()
+    else
+        hex("c9c3")
+    end
+end

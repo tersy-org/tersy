@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+fn main()
+    fixed limit = 10
+    def count = 0
+    count = square(limit) + 2 * 3
+    if count > 100
+        print("above 100")
+    else
+        print(count)
+    end
+end
+
+fn square(n: int) -> int
+    return n * n
+end

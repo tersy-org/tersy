@@ -1,0 +1,417 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Binding state is joined even for a short circuit that skips the RHS.
+fn precedence(op:str) -> int
+    if op == "or"
+        return 1
+    end
+    if op == "and"
+        return 2
+    end
+    fixed p = priority(op)
+    if p == 0
+        return 0
+    end
+    return p+2
+end
+
+# The right operand runs only on the indicated side of an empty check.
+fn logicalGuard(op:str,start:int) -> int
+    unsafe
+        if load(10) != start+8
+            return 0
+        end
+        if textAt(start+4) != "empty"
+            return 0
+        end
+        def comparison = "!="
+        if op == "or"
+            comparison = "=="
+        end
+        if textAt(start+2) != comparison
+            return 0
+        end
+        return local(textAt(start))
+    end
+end
+
+fn logical(op:str,start:int)
+    unsafe
+        testValue()
+        def branch = "0f84"
+        if op == "or"
+            branch = "0f85"
+        end
+        fixed skip = jump(branch)
+        fixed first = localsEnd()
+        fixed prior = snapshotFacts()
+        fixed guard = logicalGuard(op,start)
+        if op == "and"
+            guardField(start,load(10)-2)
+        end
+        def originalName = 0
+        def t = 0
+        if guard != 0
+            t = load(guard+1)
+            if boxed(t)
+                originalName = load(guard)
+                save(guard,address(""))
+                argLocal(0,guard)
+                call(lookup("unbox"))
+                retainValue(-t)
+                storeSlot(bind(stringAt(originalName),-t,false))
+            else
+                checkedLocal(guard)
+                if t < 0
+                    save(guard+1,-t)
+                end
+            end
+        end
+        requireType(expression(precedence(op)+1),2)
+        preserve(first)
+        if guard != 0
+            save(guard+1,t)
+            if originalName != 0
+                save(guard,originalName)
+            end
+        end
+        mergeFacts(prior,2)
+        resolve(skip)
+        resultFacts(0,0,0)
+        save(35,0)
+    end
+end
+
+# Loop context: enclosing loop, cleanup boundary, continue address, exits,
+# worker frame. Never jump between a worker and its parent.
+fn beginLoop(first:int,start:int)
+    unsafe
+        fixed p = allocate(5)
+        save(p,load(74))
+        save(p+1,first)
+        save(p+2,start)
+        save(p+4,load(43))
+        save(74,p)
+    end
+end
+
+fn loopExit(stop:bool)
+    unsafe
+        fixed p = load(74)
+        if p == 0
+            problem("outside a loop. Try while or for")
+        end
+        if load(p+4) != load(43)
+            problem("cannot jump across a parallel boundary. Try a local loop")
+        end
+        cleanup(load(p+1))
+        if stop
+            fixed e = allocate(2)
+            save(e,load(p+3))
+            save(e+1,jump("e9"))
+            save(p+3,e)
+        else
+            back(load(p+2))
+        end
+    end
+end
+
+fn endLoop()
+    unsafe
+        fixed p = load(74)
+        def e = load(p+3)
+        while e != 0
+            resolve(load(e+1))
+            e = load(e)
+        end
+        save(74,load(p))
+    end
+end
+
+fn lengthCall() -> int
+    unsafe
+        fixed t = expression(1)
+        need(")")
+        argValue(0)
+        if t == 3
+            call(lookup("length"))
+            return 1
+        end
+        if t >= TYPE_BASE
+            if load(t+1) != 0
+                call(lookup("len"))
+                return 1
+            end
+        end
+        problem("expected a string, list or map. Try len(items)")
+        return 0
+    end
+end
+
+# File constants use side-effect-free scalar expressions. Keep token
+# positions so forward references work without runtime initialization.
+fn fileBinding(s:str) -> int
+    unsafe
+        def p = load(76)
+        while p != 0
+            if load(p+1) == address(s)
+                return p
+            end
+            p = load(p)
+        end
+        return 0
+    end
+end
+
+fn readFixed()
+    unsafe
+        fixed key = name()
+        if fileBinding(key) != 0
+            problem("duplicate constant. Try another name")
+        end
+        need("=")
+        fixed p = allocate(5)
+        save(p,load(76))
+        save(p+1,address(key))
+        save(p+2,load(10))
+        save(76,p)
+        while accept(";") == false
+            pop()
+        end
+    end
+end
+
+# Each declaration caches one type and one scalar word. A negative type
+# marks an active dependency. Parsing a skipped operand still checks types.
+fn resolveFixed(p:int)
+    unsafe
+        if load(p+3) < 0
+            problem("constant cycle. Try a literal value")
+        end
+        if load(p+3) == 0
+            save(p+3,-1)
+            fixed resume = load(10)
+            save(10,load(p+2))
+            fixed value = fixedExpression(1,true)
+            need(";")
+            save(p+3,load(77))
+            save(p+4,value)
+            save(10,resume)
+        end
+    end
+end
+
+fn fixedAtom(active:bool) -> int
+    unsafe
+        if accept("(")
+            fixed v = fixedExpression(1,active)
+            need(")")
+            return v
+        end
+        if accept("-")
+            if accept("9223372036854775808")
+                save(77,1)
+                return -9223372036854775808
+            end
+            fixed v = fixedExpression(6,active)
+            requireType(load(77),1)
+            if active
+                if v == -9223372036854775808
+                    constantOverflow()
+                end
+                return -v
+            end
+            return 0
+        end
+        if accept("not")
+            fixed v = fixedExpression(6,active)
+            requireType(load(77),2)
+            return 1-v
+        end
+        fixed s = pop()
+        save(77,2)
+        if s == "true"
+            return 1
+        end
+        if s == "false"
+            return 0
+        end
+        if number(atByte(s,0))
+            save(77,1)
+            fixed v = parseInt(s) else -1
+            if v < 0
+                problem("integer overflow. Try a smaller value")
+            end
+            return v
+        end
+        if atByte(s,0) == 34
+            save(77,3)
+            return address(unquote(s))
+        end
+        fixed p = fileBinding(s)
+        if p == 0
+            problem("constant needs a scalar expression. Try a literal or another constant")
+        end
+        resolveFixed(p)
+        save(77,load(p+3))
+        return load(p+4)
+    end
+end
+
+fn constantOverflow()
+    problem("integer overflow in constant. Try a smaller value")
+end
+
+# Check before computing. The compiler itself uses trapping arithmetic.
+fn foldArithmetic(op:str,a:int,b:int) -> int
+    fixed low = -9223372036854775808
+    fixed high = 9223372036854775807
+    if op == "+"
+        if b > 0 and a > high-b or b < 0 and a < low-b
+            fail "integer overflow in constant. Try a smaller value"
+        end
+        return a+b
+    end
+    if op == "-"
+        if b > 0 and a < low+b or b < 0 and a > high+b
+            fail "integer overflow in constant. Try a smaller value"
+        end
+        return a-b
+    end
+    if op == "*"
+        # Only divide low by a positive operand, even for low * -1.
+        if a > 0
+            if b > high/a or b < low/a
+                fail "integer overflow in constant. Try a smaller value"
+            end
+        else if a < 0
+            if b > 0 and a < low/b or b < 0 and b < high/a
+                fail "integer overflow in constant. Try a smaller value"
+            end
+        end
+        return a*b
+    end
+    if b == 0
+        fail "division by zero in constant. Try a nonzero divisor"
+    end
+    if a == low and b == -1
+        fail "integer overflow in constant. Try a smaller value"
+    end
+    if op == "/"
+        return a/b
+    end
+    return a%b
+end
+
+fn fixedBinary(op:str,t:int,a:int,b:int,active:bool) -> int
+    unsafe
+        if op == "+"
+            if t == 3
+                if active
+                    return address(join(stringAt(a),stringAt(b)))
+                end
+                return a
+            end
+        end
+        if precedence(op) < 3
+            requireType(t,2)
+            if op == "and"
+                return min(a,b)
+            end
+            return max(a,b)
+        end
+        if priority(op) == 1
+            save(77,2)
+            if op == "=="
+                return truth(constantEqual(t,a,b))
+            end
+            if op == "!="
+                return truth(constantEqual(t,a,b) == false)
+            end
+            requireType(t,1)
+            if op == "<"
+                return truth(a < b)
+            end
+            if op == "<="
+                return truth(a <= b)
+            end
+            if op == ">"
+                return truth(a > b)
+            end
+            return truth(a >= b)
+        end
+        requireType(t,1)
+        if active == false
+            return 0
+        end
+        fixed value = foldArithmetic(op,a,b) else err
+            problem(err)
+            return 0
+        end
+        return value
+    end
+end
+
+fn truth(v:bool) -> int
+    if v
+        return 1
+    end
+    return 0
+end
+
+fn constantEqual(t:int,a:int,b:int) -> bool
+    unsafe
+        if t == 3
+            return stringAt(a) == stringAt(b)
+        end
+        return a == b
+    end
+end
+
+fn fixedExpression(level:int,active:bool) -> int
+    unsafe
+        def v = fixedAtom(active)
+        while precedence(current()) >= level
+            fixed op = pop()
+            fixed t = load(77)
+            def run = active
+            if op == "and"
+                if v == 0
+                    run = false
+                end
+            end
+            if op == "or"
+                if v == 1
+                    run = false
+                end
+            end
+            fixed b = fixedExpression(precedence(op)+1,run)
+            requireType(load(77),t)
+            v = fixedBinary(op,t,v,b,active)
+        end
+        return v
+    end
+end
+
+fn emitFixed(p:int) -> int
+    unsafe
+        if load(p+3) == 3
+            literal(stringAt(load(p+4)))
+        else if load(p+3) == 1
+            integerLoad(load(p+4))
+        else
+            constant(load(p+4))
+        end
+        return load(p+3)
+    end
+end
+
+fn checkFixed()
+    unsafe
+        def p = load(76)
+        while p != 0
+            resolveFixed(p)
+            p = load(p)
+        end
+    end
+end

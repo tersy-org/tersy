@@ -1,0 +1,1202 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Function records start at functionBase(). Fields are address, name, return type,
+# parameter types (first in units digit), body cursor and failure flag.
+# Separate tables allow a user function to share a private runtime name.
+fn indexOf(s:str,publicNames:bool) -> int
+    unsafe
+        def table = PRIVATE_NAMES
+        if publicNames
+            table = PUBLIC_NAMES
+        end
+        # Separate chains avoid a linear probe across all functions once
+        # there are more functions than buckets.
+        def k = table+address(s)%65537
+        while load(k) != 0
+            fixed node = load(k)
+            if load(load(node)+1) == address(s)
+                return node
+            end
+            k = node+1
+        end
+        return 0
+    end
+end
+
+fn find(s:str,publicNames:bool) -> int
+    unsafe
+        fixed node = indexOf(s,publicNames)
+        if node == 0
+            return 0
+        end
+        return load(node)
+    end
+end
+
+fn lookup(s:str) -> int
+    fixed f = find(s,false)
+    if f != 0
+        return f
+    end
+    return find(s,true)
+end
+
+fn declare(s:str,result:int,args:int) -> int
+    unsafe
+        if load(30) != 0
+            if record(s) != 0
+                problem("name already used by a record. Try renaming the function")
+            end
+            if s == "args"
+                problem("reserved function. Try renaming args")
+            end
+            if s == "copy"
+                problem("reserved function. Try renaming copy")
+            end
+            if s == "print"
+                problem("reserved function. Try renaming print")
+            end
+            if publicFunction(s) != 0
+                problem(join("duplicate function. Try renaming ",s))
+            end
+        end
+        if find(s,load(30) != 0) != 0
+            problem(join("duplicate function. Try renaming ",s))
+        end
+        fixed p = functionBase()+load(15)*6
+        if not linuxTarget() and p+6 >= 1000000
+            abort("too many functions")
+        end
+        save(15,load(15)+1)
+        def bucketSlot = PRIVATE_NAMES+address(s)%65537
+        if load(30) != 0
+            bucketSlot = PUBLIC_NAMES+address(s)%65537
+        end
+        fixed node = allocate(2)
+        save(node,p)
+        save(node+1,load(bucketSlot))
+        save(bucketSlot,node)
+        save(p+1,address(s))
+        save(p+2,result)
+        save(p+3,args)
+        return p
+    end
+end
+
+fn requireType(actual:int,want:int)
+    if actual != want
+        problem("type mismatch. Try matching the declared type")
+    end
+end
+
+fn typ() -> int
+    unsafe
+        fixed t = name()
+        fixed mode = containerName(t)
+        if mode != 0
+            fixed spec = containerSpec(mode)
+            return scalarType(spec)
+        end
+        return scalarType(namedType(t))
+    end
+end
+
+fn local(s:str) -> int
+    unsafe
+        def p = 9000000+load(16)*3
+        while p > 9000000
+            p = p-3
+            if load(p) == address(s)
+                return p
+            end
+        end
+        return 0
+    end
+end
+
+fn bind(s:str,t:int,mutable:bool) -> int
+    unsafe
+        if s != ""
+            if local(s) != 0
+                problem(join("duplicate local. Try renaming ",s))
+            end
+        end
+        if counted(t)
+            save(34,1)
+        end
+        if t == 0
+            problem("missing value. Try returning a value")
+        end
+        fixed p = 9000000+load(16)*3
+        if p >= TYPE_BASE
+            abort("local address overflow")
+        end
+        resetFacts(p,t)
+        save(p,address(s))
+        save(p+1,t)
+        save(p+2,0)
+        if mutable
+            save(p+2,1)
+        end
+        save(16,load(16)+1)
+        save(19,max(load(19),load(16)))
+        return p
+    end
+end
+
+fn slot(p:int)
+    frameOperand(frameOffset(p))
+end
+
+# The normal form is a three-byte rbp-based instruction followed by
+# disp32. When it cannot reach, use the same operation through r11.
+fn frameOperand(offset:int)
+    unsafe
+        if offset >= -128 and offset <= 127
+            # Switch the preceding ModRM byte from disp32 to disp8.
+            fixed modrm = base()+pc()-1
+            poke(modrm,byteAt(modrm)-64)
+            emit(offset)
+        else if linuxTarget() and (offset < -2147483648 or offset > 2147483647)
+            fixed op = byteAt(base()+pc()-2)
+            fixed reg = byteAt(base()+pc()-1)%64/8
+            save(20,pc()-3)
+            hex("49bb")
+            wide(offset)
+            hex("4901eb49")
+            emit(op)
+            emit(reg*8+3)
+        else
+            small(offset)
+        end
+    end
+end
+
+fn parameter(i:int)
+    if arm()
+        if i >= 8
+            armMem(false,9,29,16+(i-8)*8)
+            armMem(true,9,29,-8*(i+1))
+        else
+            armMem(true,i,29,-8*(i+1))
+        end
+        return
+    end
+    if i >= 6
+        hex("488b85")
+        frameOperand(16+(i-6)*8)
+        hex("488985")
+    end
+    if i == 0
+        hex("4889bd")
+    end
+    if i == 1
+        hex("4889b5")
+    end
+    if i == 2
+        hex("488995")
+    end
+    if i == 3
+        hex("48898d")
+    end
+    if i == 4
+        hex("4c8985")
+    end
+    if i == 5
+        hex("4c898d")
+    end
+    frameOperand(-8*(i+1))
+end
+
+fn header(first:bool) -> int
+    unsafe
+        need("fn")
+        fixed s = name()
+        need("(")
+        def args = 0
+        def scale = 1
+        def count = 0
+        if accept(")") == false
+            while true
+                fixed arg = name()
+                need(":")
+                fixed t = typ()
+                if first
+                    # Small primitive signatures fit in one word. Switch to
+                    # a terminated vector before the decimal scale overflows.
+                    if managed(t) or count == 18
+                        if args >= 0
+                            def slots = count+2
+                            def cursor = load(10)
+                            while cursor < load(11)
+                                fixed tokenText = textAt(cursor)
+                                if tokenText == ")" or tokenText == ";"
+                                    break
+                                end
+                                if tokenText == ":"
+                                    slots = slots+1
+                                end
+                                cursor = cursor+2
+                            end
+                            fixed a = allocate(slots)
+                            def j = 0
+                            while j < count
+                                save(a+j,args%10)
+                                args = args/10
+                                j = j+1
+                            end
+                            args = -a
+                        end
+                    end
+                    if args < 0
+                        save(count-args,t)
+                    else
+                        args = args+scale*t
+                        scale = scale*10
+                    end
+                end
+                count = count+1
+                if first == false
+                    parameter(load(16))
+                    bind(arg,t,false)
+                end
+                if accept(")")
+                    return finishHeader(s,args,first)
+                end
+                need(",")
+            end
+        end
+        return finishHeader(s,args,first)
+    end
+end
+
+fn finishHeader(s:str,args:int,first:bool) -> int
+    def result = 0
+    if accept("->")
+        result = typ()
+    end
+    need(";")
+    if first
+        return declare(s,result,args)
+    end
+    return lookup(s)
+end
+
+fn signatures()
+    unsafe
+        while current() != ""
+            fixed start = load(10)
+            if start == load(14)
+                save(30,1)
+            end
+            if accept("fixed")
+                readFixed()
+            else
+                if accept("type")
+                    readRecord()
+                else
+                    fixed f = header(true)
+                    save(f+4,start)
+                    def depth = 1
+                    while depth > 0
+                        fixed s = pop()
+                        if opens(load(10)-2)
+                            depth = depth+1
+                        end
+                        if s == "end"
+                            depth = depth-1
+                        end
+                        if s == "fail"
+                            save(f+5,1)
+                        end
+                        if s == "try"
+                            save(f+5,1)
+                        end
+                    end
+                    need(";")
+                end
+            end
+        end
+        checkFixed()
+    end
+end
+
+fn priority(op:str) -> int
+    if op == "+"
+        return 2
+    end
+    if op == "-"
+        return 2
+    end
+    if op == "*"
+        return 3
+    end
+    if op == "/"
+        return 3
+    end
+    if op == "%"
+        return 3
+    end
+    if op == "=="
+        return 1
+    end
+    if op == "!="
+        return 1
+    end
+    if op == "<"
+        return 1
+    end
+    if op == ">"
+        return 1
+    end
+    if op == "<="
+        return 1
+    end
+    if op == ">="
+        return 1
+    end
+    return 0
+end
+
+fn publicFunction(s:str) -> int
+    if s == "read_file"
+        return lookup("readFile")
+    end
+    if s == "write_file"
+        return lookup("writeFile")
+    end
+    if s == "parse_int"
+        return lookup("parseInt")
+    end
+    if s == "to_str"
+        return lookup("decimal")
+    end
+    if s == "len"
+        return lookup("length")
+    end
+    fixed imported = libraryCall("",s)
+    if imported != 0
+        return imported
+    end
+    return find(s,true)
+end
+
+# Print and interpolation share the same conversion. Never pass an
+# object handle, boxed optional or empty to a string runtime function.
+fn formatValue()
+    fixed t = expression(1)
+    need(")")
+    if t == 3
+        return
+    end
+    argValue(0)
+    if t == 1
+        call(lookup("decimal"))
+        keep(3)
+        return
+    end
+    if t == 2
+        call(lookup("boolean"))
+        return
+    end
+    problem("cannot format this value. Try an int, bool or str")
+end
+
+fn infallible(propagate:bool)
+    if propagate
+        problem("operation cannot fail. Try removing try")
+    end
+end
+
+fn invoke(s:str,propagate:bool) -> int
+    unsafe
+        if s == "$format"
+            infallible(propagate)
+            formatValue()
+            return 3
+        end
+        if s == "print"
+            infallible(propagate)
+            formatValue()
+            argValue(0)
+            call(lookup("writeLine"))
+            return 0
+        end
+        if load(10) >= load(14)
+            if s == "len"
+                infallible(propagate)
+                return lengthCall()
+            end
+            if s == "take"
+                infallible(propagate)
+                return takeValue()
+            end
+            if s == "args"
+                infallible(propagate)
+                need(")")
+                call(lookup("arguments"))
+                resultFacts(newIdentity(),0,1)
+                return keep(containerType(1,1,3))
+            end
+            fixed compound = compoundType(s)
+            if compound != 0
+                infallible(propagate)
+                return construct(compound)
+            end
+            if s == "copy"
+                infallible(propagate)
+                fixed obj = expression(1)
+                need(")")
+                if obj < TYPE_BASE
+                    problem("expected object. Try a record")
+                end
+                argValue(0)
+                call(lookup("copy"))
+                resultFacts(newIdentity(),0,1)
+                save(35,1)
+                return keep(obj)
+            end
+            fixed r = record(s)
+            if r != 0
+                infallible(propagate)
+                return construct(r)
+            end
+        end
+        def f = lookup(s)
+        if load(10) >= load(14)
+            f = publicFunction(s)
+        end
+        if f == 0
+            problem(join("unknown function. Try defining ",s))
+        end
+        if load(f+4) == 0
+            if load(75) == 0
+                if s != "abort"
+                    if s != "hostTarget"
+                        problem("raw operation requires unsafe. Try an explicit trusted block")
+                    end
+                end
+            end
+        end
+        return actuals(compilerAccess(s,f),propagate)
+    end
+end
+
+fn actuals(f:int,propagate:bool) -> int
+    unsafe
+        verifyWorker(f)
+        fixed s = stringAt(load(f+1))
+        def args = load(f+3)
+        fixed start = pc()
+        def n = 0
+        while args != 0
+            if n > 0
+                need(",")
+            end
+            if args < 0
+                argumentType(expression(1),load(n-args))
+                workerArgument(load(n-args))
+            else
+                requireType(expression(1),args%10)
+            end
+            n = n+1
+            if args < 0
+                if load(n-args) == 0
+                    args = 0
+                end
+            else
+                args = args/10
+            end
+            # Nothing can clobber the last argument before the call.
+            # Earlier arguments still evaluate left to right on the stack.
+            if args == 0 and (n <= 6 or arm() and n <= 8)
+                if inlineScalar(f) or (load(f+4) == 0 and load(42) == 0 and inlinePrimitive(s,start))
+                    need(")")
+                    infallible(propagate)
+                    afterCall(f)
+                    save(35,0)
+                    return keep(load(f+2))
+                end
+                argValue(n-1)
+                n = n-1
+            else
+                pushValue()
+            end
+        end
+        need(")")
+        emitCall(f,n)
+        afterCall(f)
+        if propagate
+            if load(f+5) == 0
+                infallible(propagate)
+            end
+            testError()
+            fixed ok = jump("0f84")
+            returnRoots()
+            failureReturn()
+            resolve(ok)
+        else
+            if load(f+5) == 1
+                if accept("else")
+                    fixed prior = snapshotFacts()
+                    testError()
+                    fixed ok = jump("0f84")
+                    if opens(load(10)-2)
+                        fixed baseLocal = localsEnd()
+                        fixed errName = name()
+                        need(";")
+                        takeError()
+                        storeSlot(bind(errName,3,false))
+                        fixed ended = block()
+                        if load(f+2) != 0
+                            if ended == false
+                                problem("uninitialized fallback. Try return or fail")
+                            end
+                        end
+                        need("end")
+                        rewind(baseLocal)
+                    else
+                        if load(42) != 0
+                            takeError()
+                            argValue(0)
+                            call(lookup("textDrop"))
+                        end
+                        fixed baseLocal = localsEnd()
+                        requireType(expression(1),load(f+2))
+                        retainValue(load(f+2))
+                        preserve(baseLocal)
+                    end
+                    resolve(ok)
+                    mergeFacts(prior,2)
+                    afterCall(f)
+                    save(35,0)
+                    return keep(load(f+2))
+                end
+                problem(join("unhandled failure. Try adding try before ",s))
+            end
+        end
+        save(35,0)
+        return keep(load(f+2))
+    end
+end
+
+fn integerToken(s:str) -> int
+    def v = 0
+    def i = 0
+    while i < length(s)
+        fixed d = atByte(s,i)-48
+        if v > (9223372036854775807-d)/10
+            problem("integer overflow. Try a smaller value")
+        end
+        v = v*10+d
+        i = i+1
+    end
+    return v
+end
+
+fn atom() -> int
+    unsafe
+        resultFacts(0,0,0)
+        save(35,0)
+        if accept("not")
+            requireType(expression(6),2)
+            if not arm()
+                hex("4885c00f94c0480fb6c0")
+                return 2
+            end
+            pushValue()
+            constant(0)
+            return binary("==",2)
+        end
+        if accept("empty")
+            constant(0)
+            return 4
+        end
+        if accept("[")
+            return listLiteral()
+        end
+        if accept("(")
+            fixed t = expression(1)
+            need(")")
+            return t
+        end
+        if accept("-")
+            if accept("9223372036854775808")
+                integerLoad(-9223372036854775808)
+                return 1
+            end
+            fixed start = pc()
+            requireType(expression(6),1)
+            if singleInteger(start) and load(49) != -9223372036854775808
+                save(20,start)
+                integerLoad(-load(49))
+                return 1
+            end
+            if arm()
+                small(3942646752)
+            else
+                hex("48f7d8")
+            end
+            checked()
+            return 1
+        end
+        if accept("true")
+            constant(1)
+            return 2
+        end
+        if accept("false")
+            constant(0)
+            return 2
+        end
+        fixed propagate = accept("try")
+        fixed s = pop()
+        if propagate
+            if letter(atByte(s,0)) == false
+                problem("try requires a call. Try a function name")
+            end
+        end
+        if number(atByte(s,0))
+            integerLoad(integerToken(s))
+            return 1
+        end
+        if atByte(s,0) == 34
+            literal(unquote(s))
+            return 3
+        end
+        if current() == "."
+            if local(s) == 0 or moduleAlias(s)
+                return qualified(s,propagate)
+            end
+        end
+        if propagate
+            need("(")
+            return invoke(s,true)
+        end
+        if containerName(s) != 0
+            fixed t = containerSpec(containerName(s))
+            need("(")
+            return construct(t)
+        end
+        if accept("(")
+            return invoke(s,false)
+        end
+        fixed p = local(s)
+        if p == 0
+            fixed c = fileBinding(s)
+            if c != 0
+                return emitFixed(c)
+            end
+            problem(join("unknown local. Try defining ",s))
+        end
+        if load(p+1) == 5
+            problem("unknown type. Try an is check")
+        end
+        localOrigin(p)
+        readSlot(p)
+        localFacts(p)
+        return load(p+1)
+    end
+end
+
+fn expression(level:int) -> int
+    unsafe
+        fixed firstToken = load(10)
+        fixed start = pc()
+        def t = postfix(atom(),false)
+        while precedence(current()) >= level
+            if t == 0
+                problem("missing operand. Try a value")
+            end
+            fixed op = pop()
+            fixed rank = precedence(op)
+            if rank < 3
+                requireType(t,2)
+                logical(op,firstToken)
+            else
+                fixed canFold = t == 1 and rank >= 4 and singleInteger(start)
+                if t == 1 and not canFold
+                    fixed result = simpleOperand(op,rank)
+                    if result != 0
+                        t = result
+                        continue
+                    end
+                end
+                if reference(t)
+                    argValue(0)
+                    call(lookup("live"))
+                end
+                fixed left = load(49)
+                fixed beforePush = pc()
+                def peak = 0
+                if linuxTarget()
+                    peak = load(load(96)+2)
+                end
+                pushValue()
+                fixed rightStart = pc()
+                fixed rhs = expression(rank+1)
+                if t == 1 and rhs == 1 and singleInteger(rightStart)
+                    if canFold and foldPair(start,left,op,peak)
+                        continue
+                    end
+                    fixed result = replaceOperand(beforePush,peak,op)
+                    if result != 0
+                        t = result
+                        continue
+                    end
+                end
+                if reference(rhs)
+                    argValue(0)
+                    call(lookup("live"))
+                end
+                resultFacts(0,0,0)
+                save(35,0)
+                def compareBox = boxed(t)
+                if boxed(rhs)
+                    compareBox = true
+                end
+                if compareBox
+                    t = boxComparison(op,t,rhs)
+                else
+                    compareTypes(t,rhs)
+                    if t == 3
+                        if op == "+"
+                            argValue(1)
+                            argument(0)
+                            call(lookup("join"))
+                            keep(3)
+                        else
+                            argValue(1)
+                            argument(0)
+                            if op == "=="
+                                call(lookup("stringEqual"))
+                            else
+                                if op != "!="
+                                    problem("invalid string operator. Try + or ==")
+                                end
+                                call(lookup("stringDifferent"))
+                            end
+                            t = 2
+                        end
+                    else
+                        t = binary(op,t)
+                    end
+                end
+            end
+        end
+        return t
+    end
+end
+
+fn statement() -> bool
+    unsafe
+        fixed temps = localsEnd()
+        if accept("break")
+            loopExit(true)
+            return false
+        end
+        if accept("continue")
+            loopExit(false)
+            return false
+        end
+        if accept("unsafe")
+            if load(42) != 0
+                problem("unsafe is restricted to the runtime and compiler. Try safe code")
+            end
+            need(";")
+            save(75,load(75)+1)
+            fixed ended = block()
+            need("end")
+            save(75,load(75)-1)
+            return ended
+        end
+        if accept("parallel")
+            parallelBlock()
+            return false
+        end
+        if accept("for")
+            iteration()
+            return false
+        end
+        if accept("return")
+            if load(43) != 0
+                rejectShared()
+            end
+            if current() == ";"
+                requireType(0,load(17))
+            else
+                if load(17) == 0
+                    problem("unexpected value. Try declaring a return type")
+                end
+                compatible(expression(1),load(17))
+                if reference(load(17))
+                    if original(load(62)) == 1
+                        readSlot(load(62))
+                    end
+                    if original(load(62)) == 2
+                        readSlot(load(62))
+                    end
+                end
+                retainValue(load(17))
+            end
+            returnRoots()
+            # Dropping the frame may expire a returned look. Preserve
+            # the original ticket when returning a live owner.
+            if load(17) >= TYPE_BASE
+                pushValue()
+                argValue(0)
+                call(lookup("require"))
+                popValue()
+            end
+            success()
+            return true
+        end
+        if accept("fail")
+            requireType(expression(1),3)
+            retainValue(3)
+            returnRoots()
+            setError()
+            failureReturn()
+            return true
+        end
+        fixed loop = accept("while")
+        def branch = loop
+        if loop == false
+            branch = accept("if")
+        end
+        if branch
+            fixed outerLoop = load(65)
+            if loop
+                save(65,temps)
+                forgetEdges()
+            end
+            fixed start = pc()
+            def certain = false
+            if loop == false
+                if current() == "true"
+                    certain = textAt(load(10)+2) == ";"
+                end
+            end
+            fixed conditionStart = load(10)
+            fixed ownerVersion = load(99)
+            fixed narrow = narrowCandidate()
+            fixed dyn = local(current())
+            def concrete = 0
+            if dyn != 0 and textAt(load(10)+2) == "is"
+                if load(dyn+1) == 5
+                    pop()
+                    concrete = dynamicCondition(dyn)
+                end
+            end
+            if concrete == 0
+                requireType(expression(1),2)
+            else
+                save(dyn+1,concrete)
+                save(dyn+2,0)
+            end
+            preserve(temps)
+            need(";")
+            fixed skip = branchFalse()
+            fixed snapshot = snapshotFacts()
+            if ownerVersion == load(99)
+                guardField(conditionStart,load(10)-2)
+            end
+            if loop
+                beginLoop(temps,start)
+            end
+            fixed yes = branchBody(narrow)
+            if concrete != 0
+                save(dyn+1,5)
+                save(dyn+2,1)
+            end
+            if loop
+                save(65,outerLoop)
+                if not yes
+                    back(start)
+                end
+                endLoop()
+            else
+                if accept("else")
+                    fixed chained = current() == "if"
+                    def done = 0
+                    if not yes
+                        done = jump("e9")
+                    end
+                    resolve(skip)
+                    otherArm(snapshot)
+                    def no = false
+                    if chained
+                        no = statement()
+                    else
+                        need(";")
+                        no = branchBody(-narrow)
+                        need("end")
+                    end
+                    mergeFacts(snapshot,4)
+                    if yes
+                        return no
+                    end
+                    resolve(done)
+                    return false
+                end
+            end
+            if certain == false
+                mergeFacts(snapshot,2)
+            end
+            resolve(skip)
+            need("end")
+            return false
+        end
+        fixed mutable = accept("def")
+        def binding = mutable
+        if mutable == false
+            binding = accept("fixed")
+        end
+        if binding
+            def dynamic = false
+            if mutable
+                dynamic = accept("?")
+            end
+            fixed s = name()
+            need("=")
+            fixed t = expression(1)
+            if t == 4
+                problem("unknown type. Try an optional expression")
+            end
+            retainValue(t)
+            preserve(temps)
+            if dynamic
+                hidden(1)
+                fixed dest = bind(s,5,mutable)
+                save(34,1)
+                dynamicStore(dest,t)
+                return false
+            end
+            fixed p = bind(s,t,mutable)
+            assigned(p)
+            if load(43) != 0
+                if load(35) != 0
+                    save(p+2,load(p+2)+2)
+                end
+            end
+            storeSlot(p)
+            return false
+        end
+        if accept("try")
+            fixed s = name()
+            if current() == "."
+                qualified(s,true)
+            else
+                need("(")
+                invoke(s,true)
+            end
+            rewind(temps)
+            return false
+        end
+        fixed s = name()
+        if accept("=")
+            fixed p = local(s)
+            if p == 0
+                problem("unknown variable. Try def")
+            end
+            if p < load(43)
+                rejectShared()
+            end
+            if load(p+2)%2 == 0
+                problem("immutable binding. Try def")
+            end
+            if load(p+1) == 1 and updateInteger(p)
+                return false
+            end
+            if load(p+1) == 5
+                fixed value = expression(1)
+                retainValue(value)
+                pushValue()
+                dropDynamic(p)
+                invalidateChecks()
+                popValue()
+                dynamicStore(p,value)
+                rewind(temps)
+                return false
+            end
+            compatible(expression(1),load(p+1))
+            requirePrivate(load(p+1))
+            retainValue(load(p+1))
+            if counted(load(p+1))
+                pushValue()
+                release(p)
+                invalidateChecks()
+                popValue()
+            end
+            storeSlot(p)
+            assigned(p)
+        else
+            if accept("(")
+                invoke(s,false)
+            else if current() == "." and moduleAlias(s)
+                qualified(s,false)
+            else
+                fixed obj = local(s)
+                if obj == 0
+                    problem("unknown variable. Try def")
+                end
+                readSlot(obj)
+                localFacts(obj)
+                localOrigin(obj)
+                requireType(postfix(load(obj+1),true),0)
+            end
+        end
+        rewind(temps)
+        return false
+    end
+end
+
+fn block() -> bool
+    unsafe
+        fixed before = load(16)
+        def returns = false
+        while current() != "end" and current() != "else"
+            if statement()
+                returns = true
+            end
+            need(";")
+        end
+        if returns
+            # Every exit already emitted returnRoots(). Only reset scope.
+            save(16,before)
+        else
+            rewind(9000000+before*3)
+        end
+        return returns
+    end
+end
+
+# User functions are always compiled, including unused ones. Private
+# runtime bodies are emitted on demand. A stack of function IDs uses
+# one link per runtime function: 0 means unseen, -1 ends the stack.
+fn requireRuntime(f:int)
+    unsafe
+        if f >= load(31) or f < functionBase()
+            return
+        end
+        if load(f+4) == 0
+            return
+        end
+        fixed linkSlot = load(58)+(f-functionBase())/6
+        if load(linkSlot) == 0
+            save(linkSlot,load(59))
+            save(59,f)
+        end
+    end
+end
+
+fn functions()
+    unsafe
+        fixed stop = functionBase()+load(15)*6
+        def f = functionBase()
+        if load(40) != 0
+            while f < stop and load(f+4) < load(14)
+                f = f+6
+            end
+            save(31,f)
+            save(58,allocate((f-functionBase())/6))
+            save(59,-1)
+            # Entry calls finish through a fixed label before signatures exist.
+            requireRuntime(lookup("finish"))
+        end
+        while f < stop
+            if load(f+4) != 0
+                emitFunction(f)
+            end
+            f = f+6
+        end
+        while load(59) > 0
+            f = load(59)
+            save(59,load(load(58)+(f-functionBase())/6))
+            emitFunction(f)
+        end
+    end
+end
+
+fn emitFunction(f:int)
+    unsafe
+        save(10,load(f+4))
+        save(42,0)
+        if load(10) >= load(14)
+            save(42,1)
+        end
+        forgetEdges()
+        save(16,0)
+        save(34,0)
+        save(19,0)
+        save(17,load(f+2))
+        save(f,pc())
+        pageFastPath(f)
+        fixed frame = startFrame()
+        header(false)
+        if linuxTarget()
+            patch(frame+21,max(load(16)-6,0)*8,8)
+        end
+        fixed endParams = localsEnd()
+        save(68,endParams)
+        def param = 9000000
+        while param < endParams
+            if counted(load(param+1))
+                checkedLocal(param)
+                if load(param+1) >= TYPE_BASE
+                    # Later arguments may have destroyed an earlier one.
+                    argLocal(0,param)
+                    call(lookup("require"))
+                end
+                readSlot(param)
+                retainValue(load(param+1))
+            end
+            param = param+3
+        end
+        if block() == false
+            if load(17) != 0
+                problem("missing return. Try returning a value")
+            end
+            cleanup(9000000)
+            success()
+        end
+        need("end")
+        need(";")
+        finishFrame(frame)
+    end
+end
+
+fn emitCall(f:int,count:int)
+    def n = count
+    if arm()
+        if n > 8
+            armArguments(f,n)
+            return
+        end
+        while n > 0
+            n = n-1
+            argument(n)
+        end
+        call(f)
+        return
+    end
+    if n > 6
+        stackArguments(n)
+        adjustTemps(-16*n-(n-5)/2*16)
+        call(f)
+        fixed space = n*16+(n-5)/2*16
+        if linuxTarget() and space > 2147483647
+            hex("49bb")
+            wide(space)
+            hex("4c01dc")
+        else
+            hex("4881c4")
+            small(space)
+        end
+    else
+        while n > 0
+            n = n-1
+            argument(n)
+        end
+        call(f)
+    end
+end

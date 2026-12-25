@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# The final two arguments must survive a switch to another stack segment.
+fn recurse(n:int,a:int,b:int,c:int,d:int,e:int,f:int,g:int) -> int
+    if n == 0
+        return a+b+c+d+e+f+g
+    end
+    return recurse(n-1,a,b,c,d,e,f,g)+1
+end
+
+fn main()
+    print(recurse(100000,1,2,3,4,5,6,7))
+    parallel
+        print(recurse(100000,1,2,3,4,5,6,7))
+    end
+end

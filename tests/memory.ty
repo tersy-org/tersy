@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Three million 96-byte cells exceed the old 256 MiB arena.
+fn main()
+    fixed values = List[int]()
+    def i = 0
+    while i < 3000000
+        values.add(i)
+        i = i+1
+    end
+    print(len(values))
+    print(values[i-1])
+end

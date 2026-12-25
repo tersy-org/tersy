@@ -1,0 +1,395 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+# Per-task parent frame record, descending addresses:
+# mapping, TID, result, error, dynamic tag. The kernel clears TID on exit.
+fn taskRecord() -> int
+    fixed p = bind("",1,false)
+    def i = 1
+    while i < 5
+        bind("",1,false)
+        i = i+1
+    end
+    return p
+end
+
+fn taskAddress(rec:int,index:int)
+    hex("488d95")
+    slot(rec)
+    if index != 0
+        readSlot(index)
+        hex("486bc0284829c2")
+    end
+end
+
+fn taskCheck()
+    hex("4885c0")
+    trapBranch(8,45)
+end
+
+fn startTask(rec:int,index:int,first:int) -> int
+    unsafe
+        if load(43) != 0
+            problem("nested task. Try a helper function")
+        end
+        if arm()
+            return armTask(rec,index,first)
+        end
+        if windows()
+            return winTask(rec,index,first)
+        end
+        fixed count = (first-9000000)/3
+        # The child uses the first page for startup and a private copy
+        # of the captures above it. Its actual frames use segmentFrame.
+        hex("31ff48be")
+        wide(4096+max(65536,count*8))
+        hex("ba0300000041ba2200000049c7c0ffffffff4531c9b8090000000f05")
+        hex("4885c0")
+        trapBranch(8,97)
+        hex("4889304889c7")
+        taskAddress(rec,index)
+        hex("48893a4881c70010000048be")
+        wide(-count*8)
+        hex("4801ee48b9")
+        wide(count)
+        hex("f348a5488b324881c6001000004883ea084989d24531c0bf000f3500b8380000000f05")
+        taskCheck()
+        fixed skip = jump("0f85")
+        hex("4c8d62084989e5488d5c24c04c8b342520033000")
+        # Call worker then publish its return registers and exit this thread.
+        hex("e81a00000049894424f049895424e849894c24e031ffb83c0000000f050f0b")
+        save(44,startFrame())
+        hex("4c89ee48bf")
+        wide(-count*8)
+        hex("4801ef48b9")
+        wide(count)
+        hex("f348a5")
+        save(43,first)
+        return skip
+    end
+end
+
+fn endTask(skip:int)
+    unsafe
+        success()
+        finishFrame(load(44))
+        save(43,0)
+        resolve(skip)
+    end
+end
+
+fn joinTask(rec:int)
+    if arm()
+        armJoin(rec)
+        return
+    end
+    if windows()
+        winJoin(rec)
+        return
+    end
+    hex("488dbd")
+    slot(rec+3)
+    fixed retry = pc()
+    hex("8b1785d2")
+    fixed done = jump("0f84")
+    hex("31f64531d2b8ca0000000f05e9")
+    small(retry-pc()-4)
+    resolve(done)
+    hex("488bbd")
+    slot(rec)
+    hex("488b37b80b0000000f05")
+    taskCheck()
+end
+
+fn taskError(err:int,rec:int)
+    readSlot(err)
+    testValue()
+    fixed skip = jump("0f85")
+    readSlot(rec+9)
+    storeSlot(err)
+    fixed done = jump("e9")
+    resolve(skip)
+    argLocal(0,rec+9)
+    call(lookup("textDrop"))
+    resolve(done)
+end
+
+fn propagateTasks(err:int)
+    readSlot(err)
+    testValue()
+    fixed ok = jump("0f84")
+    setError()
+    returnRoots()
+    failureReturn()
+    resolve(ok)
+end
+
+fn parallelBlock()
+    unsafe
+        need(";")
+        fixed first = localsEnd()
+        constant(0)
+        fixed err = hidden(1)
+        def head = 0
+        def tail = 0
+        while current() != "end"
+            fixed rec = taskRecord()
+            fixed p = allocate(5)
+            if tail == 0
+                head = p
+            else
+                save(tail,p)
+            end
+            tail = p
+            save(p+1,rec)
+            fixed skip = startTask(rec,0,first)
+            fixed before = localsEnd()
+            statement()
+            need(";")
+            if localsEnd() > before
+                fixed v = localsEnd()-3
+                if load(v) == address("")
+                    problem("invalid parallel statement. Try a binding or call")
+                end
+                save(p+2,v)
+                save(p+3,load(v))
+                save(v,address(""))
+                save(p+4,load(v+1))
+                save(v+1,1)
+                if load(p+4) == 5
+                    argLocal(3,v-3)
+                end
+                readSlot(v)
+            end
+            endTask(skip)
+        end
+        need("end")
+        while head != 0
+            fixed rec = load(head+1)
+            joinTask(rec)
+            taskError(err,rec)
+            fixed v = load(head+2)
+            if v != 0
+                fixed s = stringAt(load(head+3))
+                if local(s) != 0
+                    problem("duplicate parallel binding. Try a new name")
+                end
+                save(v,address(s))
+                save(v+1,load(head+4))
+                constant(0)
+                storeSlot(v)
+                if load(v+1) == 5
+                    storeSlot(v-3)
+                end
+                readSlot(rec+9)
+                testValue()
+                fixed failed = jump("0f85")
+                readSlot(rec+6)
+                storeSlot(v)
+                if load(v+1) == 5
+                    readSlot(rec+12)
+                    storeSlot(v-3)
+                end
+                resolve(failed)
+            end
+            head = load(head)
+        end
+        propagateTasks(err)
+    end
+end
+
+fn joinBatch(records:int,count:int,err:int)
+    def i = 0
+    while i < 8
+        readSlot(count)
+        compareValue(i)
+        fixed skip = jump("0f8e")
+        fixed rec = records+i*15
+        joinTask(rec)
+        taskError(err,rec)
+        resolve(skip)
+        i = i+1
+    end
+    constant(0)
+    storeSlot(count)
+end
+
+fn parallelIteration(obj:int,cursor:int,last:int,t:int,s:str)
+    unsafe
+        constant(0)
+        fixed count = hidden(1)
+        fixed err = hidden(1)
+        fixed records = taskRecord()
+        def i = 1
+        while i < 8
+            taskRecord()
+            i = i+1
+        end
+        fixed start = pc()
+        fixed stop = nextItem(obj,cursor,last)
+        fixed p = bind(s,load(t+3),false)
+        storeSlot(p)
+        fixed skip = startTask(records,count,localsEnd())
+        # Iteration objects are looks. A boxed scalar carries its own pin.
+        save(46,p)
+        block()
+        need("end")
+        release(p)
+        save(46,0)
+        endTask(skip)
+        save(16,load(16)-1)
+        readSlot(count)
+        if arm()
+            armOffset(0,0,1)
+        else
+            hex("48ffc0")
+        end
+        storeSlot(count)
+        compareValue(8)
+        fixed partial = jump("0f85")
+        joinBatch(records,count,err)
+        resolve(partial)
+        back(start)
+        resolve(stop)
+        joinBatch(records,count,err)
+        propagateTasks(err)
+    end
+end
+
+fn lockFor(f:int) -> int
+    unsafe
+        if load(40) == 0
+            return 0
+        end
+        if f < functionBase()
+            return 0
+        end
+        if f >= functionBase()+load(15)*6
+            return 0
+        end
+        if f == lookup("textPin")
+            return 7
+        end
+        if f == lookup("textDrop")
+            return 7
+        end
+        if f == lookup("allocateText")
+            return 7
+        end
+        if load(42) != 0
+            if load(f+4) < load(14)
+                if f >= lookup("block")
+                    return 5
+                end
+            end
+        end
+        return 0
+    end
+end
+
+fn lockAddress(n:int)
+    if windows()
+        hex("4d8d5e")
+        emit(n*8)
+        return
+    end
+    hex("49bb")
+    wide(3145728+n*8)
+end
+
+fn rejectShared()
+    problem("parallel task could modify shared state. Try a private copy")
+end
+
+# A worker may mutate bindings it created, but a value read through an
+# arbitrary link is borrowed even when the containing object is a copy.
+fn requirePrivate(t:int)
+    unsafe
+        if boxed(t)
+            return
+        end
+        if load(43) != 0
+            if managed(t)
+                if load(35) == 0
+                    rejectShared()
+                end
+            end
+        end
+    end
+end
+
+# User helpers run outside the capture checker. A private root does
+# not prove its children private: copy preserves outside looks.
+fn workerArgument(t:int)
+    requirePrivate(t)
+    workerLinks(t)
+end
+
+fn workerLinks(t:int)
+    unsafe
+        if load(43) == 0 or reference(t) == false
+            return
+        end
+        def obj = t
+        if t < 0
+            obj = -t
+        end
+        if load(obj+1) != 0
+            if reference(load(obj+3))
+                rejectShared()
+            end
+            return
+        end
+        def i = 0
+        while i < load(obj+3)
+            if reference(load(obj+5+i*2))
+                rejectShared()
+            end
+            i = i+1
+        end
+    end
+end
+
+fn localOrigin(p:int)
+    unsafe
+        save(35,0)
+        if load(43) != 0
+            if p >= load(43)
+                if load(p+2) >= 2
+                    save(35,2)
+                end
+            end
+        end
+    end
+end
+
+# Follow calls before starting a task, including recursion. File output
+# conflicts even when a helper has no managed arguments.
+fn verifyWorker(f:int)
+    unsafe
+        if load(43) == 0
+            return
+        end
+        if f == lookup("writeFile")
+            rejectShared()
+        end
+        if load(f+4) < load(14)
+            return
+        end
+        fixed mark = WORKER_MARKS+(f-functionBase())/6
+        if load(mark) != 0
+            return
+        end
+        save(mark,1)
+        def i = load(f+4)+4
+        fixed stop = definitionEnd(load(f+4),load(11))
+        while i < stop
+            if textAt(i+2) == "("
+                fixed callee = publicFunction(textAt(i))
+                if callee != 0
+                    verifyWorker(callee)
+                end
+            end
+            i = i+2
+        end
+    end
+end

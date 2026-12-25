@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Tree
+    n: int
+    left: Tree?
+    right: Tree?
+end
+
+fn total(node:Tree?) -> int
+    if node == empty
+        return 0
+    else
+        return node.n + total(node.left) + total(node.right)
+    end
+end
+
+fn search(node:Tree?, key:int) -> Tree?
+    if node == empty
+        return empty
+    else
+        if node.n == key
+            return node
+        end
+        if key < node.n
+            return search(node.left,key)
+        end
+        return search(node.right,key)
+    end
+end
+
+fn trim(node:Tree?)
+    if node != empty
+        trim(node.left)
+        trim(node.right)
+        node.left = empty
+        node.right = empty
+    end
+end
+
+fn mirror(node:Tree?)
+    if node != empty
+        mirror(node.left)
+        mirror(node.right)
+        if node.left != empty
+            if node.right != empty
+                fixed left = take(node.left)
+                node.left = take(node.right)
+                node.right = take(left)
+            else
+                if node.left != empty
+                    node.right = take(node.left)
+                end
+            end
+        else
+            if node.right != empty
+                node.left = take(node.right)
+            end
+        end
+    end
+end
+
+fn main()
+    fixed root = Tree(4,Tree(2),Tree(6))
+    fixed branch = Tree(8,Tree(7),Tree(9))
+    fixed dst = search(root,6)
+    if dst != empty
+        dst.right = take(branch)
+    end
+    print(total(root))
+    fixed original = copy(root)
+    mirror(root)
+    fixed left = root.left
+    if left != empty
+        print(left.n)
+    end
+    trim(root)
+    print(total(root))
+    print(total(original))
+end

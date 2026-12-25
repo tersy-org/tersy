@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Alexandru <alexandru@tersy.org>
+type Node
+    n:int
+    next:Node?
+end
+
+type Counter
+    value:int
+end
+
+fn bump(c:Counter)
+    c.value = c.value+1
+end
+
+fn sum(n:Node?) -> int
+    if n == empty
+        return 0
+    else
+        return n.n+sum(n.next)
+    end
+end
+
+fn make(i:int) -> Node
+    fixed owner = Node(i,Node(i+1))
+    return owner
+end
+
+fn borrow(n:Node) -> Node
+    return n
+end
+
+fn expired() -> Node?
+    fixed a = Node(1)
+    fixed alias = a
+    return alias
+end
+
+fn main()
+    fixed items = List[Node]()
+    fixed table = Map[int,Node]()
+    def i = 0
+    while true
+        i = i+1
+        if i%2 == 0
+            continue
+        else if i > 20
+            break
+        end
+        items.add(copy(make(i)))
+        table[i] = take(items[0])
+    end
+    fixed counter = Counter(0)
+    for n in table parallel
+        fixed private = copy(counter)
+        bump(private)
+        if private.value != 1 or n.next == empty
+            fail "worker"
+        end
+    end
+    print(counter.value)
+    def total = 0
+    for n in table
+        fixed key = n.n
+        fixed moved = take(table[key])
+        if n != empty and n == moved
+            total = total+sum(moved)
+        end
+    end
+    print(total)
+    print(table.len())
+    fixed a = Node(3)
+    print(borrow(a).n)
+    print(expired() == empty)
+    def v = expired()
+    if v != empty
+        print(v.n)
+    end
+    v = a
+    print(v == a)
+end
